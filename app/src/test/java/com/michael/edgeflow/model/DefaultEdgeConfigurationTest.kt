@@ -18,6 +18,12 @@ class DefaultEdgeConfigurationTest {
         assertEquals(2f / 3f, zones.first { it.id == "left_middle" }.endFraction, 0.0001f)
         assertEquals(2f / 3f, zones.first { it.id == "left_bottom" }.startFraction, 0.0001f)
         assertEquals(1f, zones.first { it.id == "left_bottom" }.endFraction, 0.0001f)
+        assertEquals(0.0f, zones.first { it.id == "right_top" }.startFraction, 0.0001f)
+        assertEquals(1f / 3f, zones.first { it.id == "right_top" }.endFraction, 0.0001f)
+        assertEquals(1f / 3f, zones.first { it.id == "right_middle" }.startFraction, 0.0001f)
+        assertEquals(2f / 3f, zones.first { it.id == "right_middle" }.endFraction, 0.0001f)
+        assertEquals(2f / 3f, zones.first { it.id == "right_bottom" }.startFraction, 0.0001f)
+        assertEquals(1f, zones.first { it.id == "right_bottom" }.endFraction, 0.0001f)
     }
 
     @Test
@@ -27,6 +33,9 @@ class DefaultEdgeConfigurationTest {
         val itemsByMenu = DefaultEdgeConfiguration.pieItemsByMenu()
 
         assertEquals(6, menuIds.distinct().size)
+        zones.forEach { zone ->
+            assertEquals(GestureAction.OpenPieMenu(DefaultEdgeConfiguration.menuIdForZone(zone.id)), zone.action)
+        }
         menuIds.forEach { menuId ->
             assertEquals(5, itemsByMenu.getValue(menuId).size)
         }
