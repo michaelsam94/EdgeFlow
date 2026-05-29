@@ -6,15 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.*
 import android.media.AudioManager
-import android.os.Handler
-import android.os.HandlerThread
 import android.os.Vibrator
 import android.os.VibrationEffect
-import android.util.DisplayMetrics
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
 import com.michael.edgeflow.EdgeFlowApplication
 import com.michael.edgeflow.data.EdgeFlowRepository
+import com.michael.edgeflow.model.DefaultEdgeConfiguration
 import com.michael.edgeflow.model.EdgeZone
 import com.michael.edgeflow.model.GestureAction
 import com.michael.edgeflow.model.PieMenuItem
@@ -33,20 +31,12 @@ class EdgeOverlayService : AccessibilityService() {
     private var rightHandle: EdgeHandleView? = null
     private var pieMenuLayout: PieMenuLayout? = null
 
-    // Dedicated thread for gesture calculations to avoid main thread lag
-    private lateinit var gestureThread: HandlerThread
-    private lateinit var gestureHandler: Handler
-
     private var cachedZones = listOf<EdgeZone>()
-    private var cachedPieItems = listOf<PieMenuItem>()
 
     override fun onCreate() {
         super.onCreate()
         repository = EdgeFlowApplication.getRepository()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-
-        gestureThread = HandlerThread("EdgeGestureCalcThread").apply { start() }
-        gestureHandler = Handler(gestureThread.looper)
     }
 
     override fun onServiceConnected() {
@@ -68,14 +58,6 @@ class EdgeOverlayService : AccessibilityService() {
                     cachedZones = zones
                     leftHandle?.updateZones(zones.filter { it.edge == ScreenEdge.LEFT })
                     rightHandle?.updateZones(zones.filter { it.edge == ScreenEdge.RIGHT })
-                }
-        }
-
-        serviceScope.launch {
-            repository.observePieItems
-                .flowOn(Dispatchers.IO)
-                .collect { items ->
-                    cachedPieItems = items
                 }
         }
     }
@@ -148,7 +130,6 @@ class EdgeOverlayService : AccessibilityService() {
         repository.setServiceActive(false)
         removeHandles()
         pieMenuLayout?.dismiss()
-        gestureThread.quitSafely()
         super.onDestroy()
     }
 
@@ -158,38 +139,31 @@ class EdgeOverlayService : AccessibilityService() {
             zone.edge == edge && yFraction >= zone.startFraction && yFraction <= zone.endFraction
         }
 
-        val resolvedAction = matchingZone?.action ?: when {
-            // default fallback if zones don't cover it
-            edge == ScreenEdge.LEFT -> GestureAction.Back
-            else -> GestureAction.Home
-        }
-
         if (swipeAndHold) {
-            // Trigger circular pie menu if that is what the zone suggests or as a powerful default
-            triggerPieMenu(startX, startY, edge)
-        } else {
-            // Direct Action Launch
-            executeAction(resolvedAction)
-            // Log it in database back-channel off-thread
-            serviceScope.launch(Dispatchers.IO) {
-                repository.logGesture(edge, yFraction, 0f, resolvedAction)
-            }
+            val menuId = resolveMenuId(edge, matchingZone)
+            triggerPieMenu(startX, startY, edge, menuId)
         }
     }
 
-    private fun triggerPieMenu(anchorX: Float, anchorY: Float, edge: ScreenEdge) {
+    private fun resolveMenuId(edge: ScreenEdge, matchingZone: EdgeZone?): String {
+        val fallbackZoneId = when (edge) {
+            ScreenEdge.LEFT -> "left_middle"
+            ScreenEdge.RIGHT -> "right_middle"
+        }
+
+        return (matchingZone?.action as? GestureAction.OpenPieMenu)?.menuId
+            ?: matchingZone?.let { DefaultEdgeConfiguration.menuIdForZone(it.id) }
+            ?: DefaultEdgeConfiguration.menuIdForZone(fallbackZoneId)
+    }
+
+    private fun triggerPieMenu(anchorX: Float, anchorY: Float, edge: ScreenEdge, menuId: String) {
         serviceScope.launch(Dispatchers.Main) {
             pieMenuLayout?.dismiss()
 
-            val menuItems = cachedPieItems.ifEmpty {
-                // compile-safe default items in case db init is slow
-                listOf(
-                    PieMenuItem("back", "Back", GestureAction.Back, 0f),
-                    PieMenuItem("home", "Home", GestureAction.Home, 45f),
-                    PieMenuItem("recents", "Recents", GestureAction.Recents, 90f),
-                    PieMenuItem("shade", "Notifications", GestureAction.Notifications, 135f),
-                    PieMenuItem("volume_up", "Vol +", GestureAction.VolumeUp, 180f)
-                )
+            val menuItems = withContext(Dispatchers.IO) {
+                repository.getPieItemsForMenu(menuId)
+            }.ifEmpty {
+                DefaultEdgeConfiguration.defaultItemsForMenu(menuId)
             }
 
             pieMenuLayout = PieMenuLayout(this@EdgeOverlayService, anchorX, anchorY, edge, menuItems) { selectedItem ->
@@ -239,7 +213,9 @@ class EdgeOverlayService : AccessibilityService() {
                 // If direct zone mapped open pie menu immediately
                 val metrics = resources.displayMetrics
                 val edgeCenterY = metrics.heightPixels / 2f
-                triggerPieMenu(if (action.menuId == "RIGHT") metrics.widthPixels.toFloat() else 0f, edgeCenterY, if (action.menuId == "RIGHT") ScreenEdge.RIGHT else ScreenEdge.LEFT)
+                val edge = if (action.menuId.contains("right", ignoreCase = true)) ScreenEdge.RIGHT else ScreenEdge.LEFT
+                val anchorX = if (edge == ScreenEdge.RIGHT) metrics.widthPixels.toFloat() else 0f
+                triggerPieMenu(anchorX, edgeCenterY, edge, action.menuId)
             }
             is GestureAction.LaunchApp -> {
                 val launchIntent = packageManager.getLaunchIntentForPackage(action.packageName)
@@ -262,14 +238,15 @@ class EdgeOverlayService : AccessibilityService() {
         private var downX = 0f
         private var downY = 0f
         private var isGestureActive = false
-        private var isHoldTriggered = false
+        private var holdArmed = false
+        private var menuOpened = false
 
         private val swipeThresholdPx = 40f
+        private val gestureRecognizer = EdgeGestureRecognizer(swipeThresholdPx)
         private val holdTimeoutMs = 280L
 
         private val holdRunnable = Runnable {
-            isHoldTriggered = true
-            // Trigger feedback
+            holdArmed = true
             val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             vibrator?.let {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -279,8 +256,6 @@ class EdgeOverlayService : AccessibilityService() {
                     it.vibrate(50)
                 }
             }
-            val yFrac = downY / height.toFloat().coerceAtLeast(1f)
-            handleTriggerAction(edge, yFrac, downX, downY, swipeAndHold = true)
         }
 
         init {
@@ -318,45 +293,32 @@ class EdgeOverlayService : AccessibilityService() {
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    removeCallbacks(holdRunnable)
                     downX = rawX
                     downY = rawY
                     isGestureActive = true
-                    isHoldTriggered = false
-                    gestureHandler.postDelayed(holdRunnable, holdTimeoutMs)
+                    holdArmed = false
+                    menuOpened = false
+                    postDelayed(holdRunnable, holdTimeoutMs)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!isGestureActive) return true
+                    if (!isGestureActive || menuOpened) return true
 
                     val dx = rawX - downX
-                    val dy = rawY - downY
 
-                    // If they swipe inside substantially, we can cancel hold timer and trigger immediate action on release
-                    // or if they hold past thresholds, it was triggered.
-                    val didExeedThreshold = if (edge == ScreenEdge.LEFT) {
-                        dx > swipeThresholdPx
-                    } else {
-                        dx < -swipeThresholdPx
-                    }
-
-                    if (didExeedThreshold && !isHoldTriggered) {
-                        // Swipe triggered early, cancel hold wait
-                        gestureHandler.removeCallbacks(holdRunnable)
+                    if (gestureRecognizer.shouldOpenMenu(edge, holdArmed, dx)) {
+                        val yFrac = downY / height.toFloat().coerceAtLeast(1f)
+                        handleTriggerAction(edge, yFrac, downX, downY, swipeAndHold = true)
+                        isGestureActive = false
+                        menuOpened = true
+                        removeCallbacks(holdRunnable)
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    gestureHandler.removeCallbacks(holdRunnable)
-                    if (isGestureActive && !isHoldTriggered) {
-                        val dx = rawX - downX
-                        val dy = rawY - downY
-                        val didSwipe = if (edge == ScreenEdge.LEFT) dx > swipeThresholdPx else dx < -swipeThresholdPx
-
-                        if (didSwipe) {
-                            val yFrac = downY / height.toFloat().coerceAtLeast(1f)
-                            handleTriggerAction(edge, yFrac, downX, downY, swipeAndHold = false)
-                        }
-                    }
+                    removeCallbacks(holdRunnable)
                     isGestureActive = false
-                    isHoldTriggered = false
+                    holdArmed = false
+                    menuOpened = false
                 }
             }
             return true
