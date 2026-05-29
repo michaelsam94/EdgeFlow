@@ -11,9 +11,6 @@ import com.michael.edgeflow.model.GestureEventLog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import androidx.sqlite.db.SupportSQLiteDatabase
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 // 1. Entities
 @Entity(tableName = "zone_configs")
@@ -179,7 +176,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "edgeflow_database"
                 )
-                .addCallback(DatabasePrepopulateCallback(context.applicationContext))
+                .addCallback(DatabasePrepopulateCallback())
                 .build()
                 INSTANCE = instance
                 instance
@@ -189,24 +186,49 @@ abstract class AppDatabase : RoomDatabase() {
 }
 
 // Prepopulate implementation to provide elegant defaults
-private class DatabasePrepopulateCallback(private val context: Context) : RoomDatabase.Callback() {
+private class DatabasePrepopulateCallback : RoomDatabase.Callback() {
     override fun onCreate(db: SupportSQLiteDatabase) {
         super.onCreate(db)
-        // Run prepopulate in a coroutine off-main-thread
-        CoroutineScope(Dispatchers.IO).launch {
-            val database = AppDatabase.getInstance(context)
 
-            // 1. Prepopulate default zones
-            val defaultZones = DefaultEdgeConfiguration.zones()
-                .map { ZoneConfigEntity.fromDomain(it) }
-            database.zoneConfigDao().insertZones(defaultZones)
+        DefaultEdgeConfiguration.zones()
+            .map { ZoneConfigEntity.fromDomain(it) }
+            .forEach { zone ->
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO zone_configs
+                    (id, edge, startFraction, endFraction, actionDbString, name)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """.trimIndent(),
+                    arrayOf<Any?>(
+                        zone.id,
+                        zone.edge,
+                        zone.startFraction,
+                        zone.endFraction,
+                        zone.actionDbString,
+                        zone.name
+                    )
+                )
+            }
 
-            // 2. Prepopulate circular menu items for every default zone menu
-            val defaultPieItems = DefaultEdgeConfiguration.pieItemsByMenu()
-                .flatMap { (menuId, items) ->
-                    items.map { PieMenuItemEntity.fromDomain(it, menuId) }
-                }
-            database.pieMenuItemDao().insertPieItems(defaultPieItems)
-        }
+        DefaultEdgeConfiguration.pieItemsByMenu()
+            .flatMap { (menuId, items) ->
+                items.map { PieMenuItemEntity.fromDomain(it, menuId) }
+            }
+            .forEach { item ->
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO pie_menu_items
+                    (id, menuId, label, actionDbString, angleDegrees)
+                    VALUES (?, ?, ?, ?, ?)
+                    """.trimIndent(),
+                    arrayOf<Any?>(
+                        item.id,
+                        item.menuId,
+                        item.label,
+                        item.actionDbString,
+                        item.angleDegrees
+                    )
+                )
+            }
     }
 }
