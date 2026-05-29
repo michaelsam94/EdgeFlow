@@ -401,11 +401,7 @@ fun RowOrColumnAdaptiveContainer(content: @Composable RowScope.() -> Unit) {
 }
 
 fun fixedAreaZones(savedZones: List<EdgeZone>): List<EdgeZone> {
-    val savedById = savedZones.associateBy { it.id }
-    return DefaultEdgeConfiguration.zones().map { defaultZone ->
-        val savedZone = savedById[defaultZone.id]
-        defaultZone.copy(action = savedZone?.action ?: defaultZone.action)
-    }
+    return DefaultEdgeConfiguration.canonicalZones(savedZones)
 }
 
 fun menuIdForZone(zone: EdgeZone): String {
@@ -413,18 +409,7 @@ fun menuIdForZone(zone: EdgeZone): String {
 }
 
 fun menuItemsForEditor(menuId: String, storedItems: List<PieMenuItem>): List<PieMenuItem> {
-    val defaults = DefaultEdgeConfiguration.defaultItemsForMenu(menuId)
-    val sourceItems = storedItems.ifEmpty { defaults }
-    return (0 until 5).map { index ->
-        sourceItems.getOrNull(index)
-            ?: defaults.getOrNull(index)
-            ?: PieMenuItem(
-                id = "${menuId}_item_$index",
-                label = GestureAction.Back.label,
-                action = GestureAction.Back,
-                angleDegrees = index * 45f
-            )
-    }
+    return DefaultEdgeConfiguration.canonicalItemsForMenu(menuId, storedItems)
 }
 
 fun supportedMenuActions(): List<GestureAction> = listOf(

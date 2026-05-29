@@ -129,7 +129,7 @@ interface PieMenuItemDao {
     @Query("SELECT * FROM pie_menu_items ORDER BY menuId, angleDegrees")
     suspend fun getAllPieItems(): List<PieMenuItemEntity>
 
-    @Query("SELECT * FROM pie_menu_items WHERE menuId = :menuId ORDER BY angleDegrees")
+    @Query("SELECT * FROM pie_menu_items WHERE menuId = :menuId ORDER BY angleDegrees, id")
     suspend fun getPieItemsForMenu(menuId: String): List<PieMenuItemEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -137,6 +137,9 @@ interface PieMenuItemDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertPieItemsIfAbsent(items: List<PieMenuItemEntity>)
+
+    @Query("DELETE FROM pie_menu_items WHERE menuId = :menuId AND id NOT IN (:canonicalIds)")
+    suspend fun deletePieItemsForMenuExcept(menuId: String, canonicalIds: List<String>)
 
     @Query("DELETE FROM pie_menu_items WHERE id = :id")
     suspend fun deletePieItem(id: String)

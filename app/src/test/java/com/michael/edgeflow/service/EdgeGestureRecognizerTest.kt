@@ -37,4 +37,19 @@ class EdgeGestureRecognizerTest {
         assertFalse(recognizer.shouldOpenMenu(ScreenEdge.LEFT, holdArmed = true, deltaX = -55f))
         assertFalse(recognizer.shouldOpenMenu(ScreenEdge.RIGHT, holdArmed = true, deltaX = 55f))
     }
+
+    @Test
+    fun `movement before hold arms cancels pending hold`() {
+        val recognizer = EdgeGestureRecognizer(thresholdPx = 40f)
+
+        assertTrue(recognizer.shouldCancelPendingHold(holdArmed = false, deltaX = 12f, deltaY = 0f, touchSlopPx = 8f))
+        assertTrue(recognizer.shouldCancelPendingHold(holdArmed = false, deltaX = 0f, deltaY = 12f, touchSlopPx = 8f))
+    }
+
+    @Test
+    fun `movement after hold arms keeps hold swipe active`() {
+        val recognizer = EdgeGestureRecognizer(thresholdPx = 40f)
+
+        assertFalse(recognizer.shouldCancelPendingHold(holdArmed = true, deltaX = 90f, deltaY = 90f, touchSlopPx = 8f))
+    }
 }

@@ -23,9 +23,9 @@ class EdgeFlowRepository(private val context: Context) {
 
     private val prefs: SharedPreferences = context.getSharedPreferences("edgeflow_preferences", Context.MODE_PRIVATE)
 
-    // Flow of zones directly from database mapping to domain model
+    // Fixed edge areas are runtime-canonical; DB rows are only retained for legacy repair.
     val observeZones: Flow<List<EdgeZone>> = zoneDao.observeAllZones().map { list ->
-        list.map { it.toDomain() }
+        DefaultEdgeConfiguration.canonicalZones(list.map { it.toDomain() })
     }
 
     // Flow of pie menu items
@@ -39,7 +39,7 @@ class EdgeFlowRepository(private val context: Context) {
     }
 
     suspend fun getAllZones(): List<EdgeZone> {
-        return zoneDao.getAllZones().map { it.toDomain() }
+        return DefaultEdgeConfiguration.canonicalZones(zoneDao.getAllZones().map { it.toDomain() })
     }
 
     suspend fun saveZones(zones: List<EdgeZone>) {
@@ -56,7 +56,7 @@ class EdgeFlowRepository(private val context: Context) {
         }
 
         db.withTransaction {
-            zoneDao.insertZonesIfAbsent(defaultZones.map { ZoneConfigEntity.fromDomain(it) })
+            zoneDao.insertZones(defaultZones.map { ZoneConfigEntity.fromDomain(it) })
             pieDao.insertPieItemsIfAbsent(defaultPieItems)
         }
     }
@@ -74,11 +74,18 @@ class EdgeFlowRepository(private val context: Context) {
     }
 
     suspend fun getPieItemsForMenu(menuId: String): List<PieMenuItem> {
-        return pieDao.getPieItemsForMenu(menuId).map { it.toDomain() }
+        return DefaultEdgeConfiguration.canonicalItemsForMenu(
+            menuId = menuId,
+            storedItems = pieDao.getPieItemsForMenu(menuId).map { it.toDomain() }
+        )
     }
 
     suspend fun savePieItemsForMenu(menuId: String, items: List<PieMenuItem>) {
-        pieDao.insertPieItems(items.map { PieMenuItemEntity.fromDomain(it, menuId) })
+        val canonicalItems = DefaultEdgeConfiguration.canonicalItemsForSave(menuId, items)
+        db.withTransaction {
+            pieDao.deletePieItemsForMenuExcept(menuId, canonicalItems.map { it.id })
+            pieDao.insertPieItems(canonicalItems.map { PieMenuItemEntity.fromDomain(it, menuId) })
+        }
     }
 
     suspend fun deletePieItem(id: String) {

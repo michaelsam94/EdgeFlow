@@ -40,6 +40,32 @@ object DefaultEdgeConfiguration {
         return pieItemsByMenu()[menuId] ?: fallbackItems(menuId)
     }
 
+    fun canonicalZones(storedZones: List<EdgeZone> = emptyList()): List<EdgeZone> {
+        return zones()
+    }
+
+    fun canonicalItemsForMenu(menuId: String, storedItems: List<PieMenuItem>): List<PieMenuItem> {
+        val defaults = defaultItemsForMenu(menuId).take(MENU_ITEM_COUNT)
+        val canonicalIds = defaults.map { it.id }.toSet()
+        val storedById = storedItems
+            .sortedWith(compareBy<PieMenuItem> { it.angleDegrees }.thenBy { it.id })
+            .filter { it.id in canonicalIds }
+            .associateBy { it.id }
+
+        return defaults.map { defaultItem ->
+            val storedItem = storedById[defaultItem.id]
+            storedItem?.copy(id = defaultItem.id, angleDegrees = defaultItem.angleDegrees) ?: defaultItem
+        }
+    }
+
+    fun canonicalItemsForSave(menuId: String, items: List<PieMenuItem>): List<PieMenuItem> {
+        val defaults = defaultItemsForMenu(menuId).take(MENU_ITEM_COUNT)
+        return defaults.mapIndexed { index, defaultItem ->
+            val item = items.getOrNull(index)
+            item?.copy(id = defaultItem.id, angleDegrees = defaultItem.angleDegrees) ?: defaultItem
+        }
+    }
+
     private fun zone(id: String, edge: ScreenEdge, start: Float, end: Float, name: String): EdgeZone {
         return EdgeZone(
             id = id,
@@ -76,4 +102,6 @@ object DefaultEdgeConfiguration {
         GestureAction.Notifications,
         GestureAction.QuickSettings
     )
+
+    private const val MENU_ITEM_COUNT = 5
 }

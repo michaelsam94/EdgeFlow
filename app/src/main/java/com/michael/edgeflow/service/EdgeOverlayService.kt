@@ -264,6 +264,7 @@ class EdgeOverlayService : AccessibilityService() {
 
         private val swipeThresholdPx = 40f
         private val gestureRecognizer = EdgeGestureRecognizer(swipeThresholdPx)
+        private val touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
         private val holdTimeoutMs = 280L
 
         private val holdRunnable = Runnable {
@@ -332,6 +333,11 @@ class EdgeOverlayService : AccessibilityService() {
                     }
 
                     val dx = rawX - downX
+                    val dy = rawY - downRawY
+
+                    if (gestureRecognizer.shouldCancelPendingHold(holdArmed, dx, dy, touchSlopPx)) {
+                        removeCallbacks(holdRunnable)
+                    }
 
                     if (gestureRecognizer.shouldOpenMenu(edge, holdArmed, dx)) {
                         val yFrac = downLocalY / height.toFloat().coerceAtLeast(1f)
