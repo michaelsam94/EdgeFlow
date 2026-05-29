@@ -30,6 +30,7 @@ class EdgeOverlayService : AccessibilityService() {
     private var leftHandle: EdgeHandleView? = null
     private var rightHandle: EdgeHandleView? = null
     private var pieMenuLayout: PieMenuLayout? = null
+    private var pieMenuJob: Job? = null
 
     private var cachedZones = listOf<EdgeZone>()
 
@@ -122,14 +123,14 @@ class EdgeOverlayService : AccessibilityService() {
     override fun onInterrupt() {
         repository.setServiceActive(false)
         removeHandles()
-        pieMenuLayout?.dismiss()
+        dismissPieMenu()
     }
 
     override fun onDestroy() {
         serviceScope.cancel()
         repository.setServiceActive(false)
         removeHandles()
-        pieMenuLayout?.dismiss()
+        dismissPieMenu()
         super.onDestroy()
     }
 
@@ -157,7 +158,8 @@ class EdgeOverlayService : AccessibilityService() {
     }
 
     private fun triggerPieMenu(anchorX: Float, anchorY: Float, edge: ScreenEdge, menuId: String) {
-        serviceScope.launch(Dispatchers.Main) {
+        pieMenuJob?.cancel()
+        pieMenuJob = serviceScope.launch(Dispatchers.Main) {
             pieMenuLayout?.dismiss()
 
             val menuItems = withContext(Dispatchers.IO) {
@@ -166,6 +168,7 @@ class EdgeOverlayService : AccessibilityService() {
                 DefaultEdgeConfiguration.defaultItemsForMenu(menuId)
             }
 
+            if (!isActive) return@launch
             pieMenuLayout = PieMenuLayout(this@EdgeOverlayService, anchorX, anchorY, edge, menuItems) { selectedItem ->
                 executeAction(selectedItem.action)
                 serviceScope.launch(Dispatchers.IO) {
@@ -174,6 +177,23 @@ class EdgeOverlayService : AccessibilityService() {
             }
             pieMenuLayout?.show()
         }
+    }
+
+    fun updatePieMenuSelection(rawX: Float, rawY: Float) {
+        pieMenuLayout?.updateSelection(rawX, rawY)
+    }
+
+    fun finishPieMenuSelection(rawX: Float, rawY: Float) {
+        val selected = pieMenuLayout?.select(rawX, rawY) ?: false
+        if (!selected) {
+            dismissPieMenu()
+        }
+    }
+
+    fun dismissPieMenu() {
+        pieMenuJob?.cancel()
+        pieMenuJob = null
+        pieMenuLayout?.dismiss()
     }
 
     private fun executeAction(action: GestureAction) {
@@ -236,7 +256,8 @@ class EdgeOverlayService : AccessibilityService() {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var activeZones = listOf<EdgeZone>()
         private var downX = 0f
-        private var downY = 0f
+        private var downRawY = 0f
+        private var downLocalY = 0f
         private var isGestureActive = false
         private var holdArmed = false
         private var menuOpened = false
@@ -295,27 +316,40 @@ class EdgeOverlayService : AccessibilityService() {
                 MotionEvent.ACTION_DOWN -> {
                     removeCallbacks(holdRunnable)
                     downX = rawX
-                    downY = rawY
+                    downRawY = rawY
+                    downLocalY = event.y
                     isGestureActive = true
                     holdArmed = false
                     menuOpened = false
                     postDelayed(holdRunnable, holdTimeoutMs)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!isGestureActive || menuOpened) return true
+                    if (!isGestureActive) return true
+
+                    if (menuOpened) {
+                        updatePieMenuSelection(rawX, rawY)
+                        return true
+                    }
 
                     val dx = rawX - downX
 
                     if (gestureRecognizer.shouldOpenMenu(edge, holdArmed, dx)) {
-                        val yFrac = downY / height.toFloat().coerceAtLeast(1f)
-                        handleTriggerAction(edge, yFrac, downX, downY, swipeAndHold = true)
-                        isGestureActive = false
+                        val yFrac = downLocalY / height.toFloat().coerceAtLeast(1f)
+                        handleTriggerAction(edge, yFrac, downX, downRawY, swipeAndHold = true)
                         menuOpened = true
                         removeCallbacks(holdRunnable)
+                        updatePieMenuSelection(rawX, rawY)
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     removeCallbacks(holdRunnable)
+                    if (menuOpened) {
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            finishPieMenuSelection(rawX, rawY)
+                        } else {
+                            dismissPieMenu()
+                        }
+                    }
                     isGestureActive = false
                     holdArmed = false
                     menuOpened = false
@@ -357,6 +391,17 @@ class EdgeOverlayService : AccessibilityService() {
             runCatching {
                 wm.addView(overlayView, params)
             }
+        }
+
+        fun updateSelection(rawX: Float, rawY: Float) {
+            overlayView?.updateSelection(rawX, rawY)
+        }
+
+        fun select(rawX: Float, rawY: Float): Boolean {
+            val selectedItem = overlayView?.findItem(rawX, rawY) ?: return false
+            onSelect(selectedItem)
+            dismiss()
+            return true
         }
 
         fun dismiss() {
@@ -486,6 +531,19 @@ class EdgeOverlayService : AccessibilityService() {
                     }
                 }
                 return true
+            }
+
+            fun updateSelection(touchX: Float, touchY: Float) {
+                val currentIdx = calculateClosestItem(touchX, touchY)
+                if (currentIdx != selectedItemIndex) {
+                    selectedItemIndex = currentIdx
+                    invalidate()
+                }
+            }
+
+            fun findItem(touchX: Float, touchY: Float): PieMenuItem? {
+                val itemIndex = calculateClosestItem(touchX, touchY)
+                return if (itemIndex != -1) items[itemIndex] else null
             }
 
             private fun calculateClosestItem(touchX: Float, touchY: Float): Int {
