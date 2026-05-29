@@ -1,0 +1,79 @@
+package com.michael.edgeflow.model
+
+object DefaultEdgeConfiguration {
+    private const val TOP_END = 1f / 3f
+    private const val MIDDLE_END = 2f / 3f
+
+    val fixedZoneIds = listOf(
+        "left_top",
+        "left_middle",
+        "left_bottom",
+        "right_top",
+        "right_middle",
+        "right_bottom"
+    )
+
+    fun menuIdForZone(zoneId: String): String = "menu_$zoneId"
+
+    fun zones(): List<EdgeZone> = listOf(
+        zone("left_top", ScreenEdge.LEFT, 0f, TOP_END, "Left Top"),
+        zone("left_middle", ScreenEdge.LEFT, TOP_END, MIDDLE_END, "Left Middle"),
+        zone("left_bottom", ScreenEdge.LEFT, MIDDLE_END, 1f, "Left Bottom"),
+        zone("right_top", ScreenEdge.RIGHT, 0f, TOP_END, "Right Top"),
+        zone("right_middle", ScreenEdge.RIGHT, TOP_END, MIDDLE_END, "Right Middle"),
+        zone("right_bottom", ScreenEdge.RIGHT, MIDDLE_END, 1f, "Right Bottom")
+    )
+
+    fun pieItemsByMenu(): Map<String, List<PieMenuItem>> = zones().associate { zone ->
+        val menuId = menuIdForZone(zone.id)
+        menuId to defaultActionsFor(zone.id).mapIndexed { index, action ->
+            PieMenuItem(
+                id = "${menuId}_item_$index",
+                label = action.label,
+                action = action,
+                angleDegrees = index * 45f
+            )
+        }
+    }
+
+    fun defaultItemsForMenu(menuId: String): List<PieMenuItem> {
+        return pieItemsByMenu()[menuId] ?: fallbackItems(menuId)
+    }
+
+    private fun zone(id: String, edge: ScreenEdge, start: Float, end: Float, name: String): EdgeZone {
+        return EdgeZone(
+            id = id,
+            edge = edge,
+            startFraction = start,
+            endFraction = end,
+            action = GestureAction.OpenPieMenu(menuIdForZone(id)),
+            name = name
+        )
+    }
+
+    private fun defaultActionsFor(zoneId: String): List<GestureAction> {
+        return when (zoneId) {
+            "left_top" -> listOf(GestureAction.Back, GestureAction.Home, GestureAction.Recents, GestureAction.Notifications, GestureAction.QuickSettings)
+            "left_middle" -> listOf(GestureAction.Back, GestureAction.VolumeDown, GestureAction.VolumeUp, GestureAction.Home, GestureAction.Recents)
+            "left_bottom" -> listOf(GestureAction.Back, GestureAction.Home, GestureAction.SplitScreen, GestureAction.Notifications, GestureAction.QuickSettings)
+            "right_top" -> listOf(GestureAction.Home, GestureAction.Recents, GestureAction.Notifications, GestureAction.QuickSettings, GestureAction.Back)
+            "right_middle" -> listOf(GestureAction.VolumeUp, GestureAction.VolumeDown, GestureAction.Home, GestureAction.Recents, GestureAction.Back)
+            "right_bottom" -> listOf(GestureAction.SplitScreen, GestureAction.Home, GestureAction.Recents, GestureAction.Notifications, GestureAction.Back)
+            else -> fallbackActions()
+        }
+    }
+
+    private fun fallbackItems(menuId: String): List<PieMenuItem> {
+        return fallbackActions().mapIndexed { index, action ->
+            PieMenuItem("${menuId}_fallback_$index", action.label, action, index * 45f)
+        }
+    }
+
+    private fun fallbackActions(): List<GestureAction> = listOf(
+        GestureAction.Back,
+        GestureAction.Home,
+        GestureAction.Recents,
+        GestureAction.Notifications,
+        GestureAction.QuickSettings
+    )
+}
