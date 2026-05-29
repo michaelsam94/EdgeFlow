@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">EdgeFlow</string>
+    <string name="accessibility_service_label">EdgeFlow Gesture Controller</string>
+    <string name="accessibility_service_desc">Enables fluid side-swipe gestures and customizable floating circular quick-launch menus for powerful one-handed device navigation.</string>
+</resources>

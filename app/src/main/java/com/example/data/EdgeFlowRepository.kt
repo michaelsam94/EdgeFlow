@@ -1,0 +1,101 @@
+package com.example.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.example.model.ScreenEdge
+import com.example.model.GestureAction
+import com.example.model.EdgeZone
+import com.example.model.PieMenuItem
+import com.example.model.GestureEventLog
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+
+class EdgeFlowRepository(private val context: Context) {
+
+    private val db = AppDatabase.getInstance(context)
+    private val zoneDao = db.zoneConfigDao()
+    private val pieDao = db.pieMenuItemDao()
+    private val logDao = db.gestureLogDao()
+
+    private val prefs: SharedPreferences = context.getSharedPreferences("edgeflow_preferences", Context.MODE_PRIVATE)
+
+    // Flow of zones directly from database mapping to domain model
+    val observeZones: Flow<List<EdgeZone>> = zoneDao.observeAllZones().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    // Flow of pie menu items
+    val observePieItems: Flow<List<PieMenuItem>> = pieDao.observeAllPieItems().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    // Flow of logs
+    fun observeRecentLogs(limit: Int = 100): Flow<List<GestureEventLog>> = logDao.observeRecentLogs(limit).map { list ->
+        list.map { it.toDomain() }
+    }
+
+    suspend fun getAllZones(): List<EdgeZone> {
+        return zoneDao.getAllZones().map { it.toDomain() }
+    }
+
+    suspend fun saveZones(zones: List<EdgeZone>) {
+        zoneDao.insertZones(zones.map { ZoneConfigEntity.fromDomain(it) })
+    }
+
+    suspend fun deleteZone(id: String) {
+        zoneDao.deleteZone(id)
+    }
+
+    suspend fun getAllPieItems(): List<PieMenuItem> {
+        return pieDao.getAllPieItems().map { it.toDomain() }
+    }
+
+    suspend fun savePieItems(items: List<PieMenuItem>, menuId: String = "Launcher") {
+        pieDao.insertPieItems(items.map { PieMenuItemEntity.fromDomain(it, menuId) })
+    }
+
+    suspend fun deletePieItem(id: String) {
+        pieDao.deletePieItem(id)
+    }
+
+    suspend fun logGesture(edge: ScreenEdge, yFraction: Float, velocityX: Float, resolvedAction: GestureAction) {
+        val entity = GestureLogEntity(
+            timestamp = System.currentTimeMillis(),
+            edge = edge.name,
+            yFraction = yFraction,
+            velocityX = velocityX,
+            resolvedActionLabel = resolvedAction.label
+        )
+        logDao.insertLog(entity)
+    }
+
+    suspend fun clearAllLogs() {
+        logDao.clearAllLogs()
+    }
+
+    // Preferences Management
+    fun isHapticEnabled(): Boolean = prefs.getBoolean("haptic_enabled", true)
+    fun setHapticEnabled(enabled: Boolean) = prefs.edit().putBoolean("haptic_enabled", enabled).apply()
+
+    fun getHandleWidth(): Int = prefs.getInt("handle_width", 24) // in pixels
+    fun setHandleWidth(width: Int) = prefs.edit().putInt("handle_width", width).apply()
+
+    fun getHandleAlpha(): Float = prefs.getFloat("handle_alpha", 0.25f)
+    fun setHandleAlpha(alpha: Float) = prefs.edit().putFloat("handle_alpha", alpha).apply()
+
+    fun getHandleColorHex(): String = prefs.getString("handle_color_hex", "#1B6EF3") ?: "#1B6EF3"
+    fun setHandleColorHex(hex: String) = prefs.edit().putString("handle_color_hex", hex).apply()
+
+    fun isVisualFeedbackEnabled(): Boolean = prefs.getBoolean("visual_feedback", true)
+    fun setVisualFeedbackEnabled(enabled: Boolean) = prefs.edit().putBoolean("visual_feedback", enabled).apply()
+
+    // Service Status helpers (triggered when service connect/disconnect)
+    private val _isServiceActive = MutableStateFlow(false)
+    val isServiceActive = _isServiceActive.asStateFlow()
+
+    fun setServiceActive(active: Boolean) {
+        _isServiceActive.value = active
+    }
+}

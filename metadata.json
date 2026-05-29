@@ -1,0 +1,6 @@
+{
+  "name": "EdgeFlow",
+  "description": "Fluid, edge-based gesture navigation helper featuring customizable trigger zones, full system-action integrations, and background physics-animated floating pie menus.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
