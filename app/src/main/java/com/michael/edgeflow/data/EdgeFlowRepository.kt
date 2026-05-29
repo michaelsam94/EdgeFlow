@@ -8,6 +8,7 @@ import com.michael.edgeflow.model.GestureAction
 import com.michael.edgeflow.model.EdgeZone
 import com.michael.edgeflow.model.PieMenuItem
 import com.michael.edgeflow.model.GestureEventLog
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,16 +48,16 @@ class EdgeFlowRepository(private val context: Context) {
 
     suspend fun ensureDefaultEdgeConfiguration() {
         val defaultZones = DefaultEdgeConfiguration.zones()
-        defaultZones.forEach { zone ->
-            if (zoneDao.getZoneById(zone.id) == null) {
-                zoneDao.insertZones(listOf(ZoneConfigEntity.fromDomain(zone)))
+        val defaultPieItems = defaultZones.flatMap { zone ->
+            val menuId = (zone.action as? GestureAction.OpenPieMenu)?.menuId ?: return@flatMap emptyList()
+            DefaultEdgeConfiguration.defaultItemsForMenu(menuId).map {
+                PieMenuItemEntity.fromDomain(it, menuId)
             }
-            val menuId = (zone.action as GestureAction.OpenPieMenu).menuId
-            if (pieDao.getPieItemsForMenu(menuId).isEmpty()) {
-                pieDao.insertPieItems(DefaultEdgeConfiguration.defaultItemsForMenu(menuId).map {
-                    PieMenuItemEntity.fromDomain(it, menuId)
-                })
-            }
+        }
+
+        db.withTransaction {
+            zoneDao.insertZonesIfAbsent(defaultZones.map { ZoneConfigEntity.fromDomain(it) })
+            pieDao.insertPieItemsIfAbsent(defaultPieItems)
         }
     }
 

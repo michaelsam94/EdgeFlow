@@ -114,6 +114,9 @@ interface ZoneConfigDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertZones(zones: List<ZoneConfigEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertZonesIfAbsent(zones: List<ZoneConfigEntity>)
+
     @Query("DELETE FROM zone_configs WHERE id = :id")
     suspend fun deleteZone(id: String)
 }
@@ -131,6 +134,9 @@ interface PieMenuItemDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPieItems(items: List<PieMenuItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPieItemsIfAbsent(items: List<PieMenuItemEntity>)
 
     @Query("DELETE FROM pie_menu_items WHERE id = :id")
     suspend fun deletePieItem(id: String)
@@ -171,15 +177,14 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    "edgeflow_database"
-                )
-                .addCallback(DatabasePrepopulateCallback())
-                .build()
-                INSTANCE = instance
-                instance
+                INSTANCE ?: Room.databaseBuilder(
+                        context.applicationContext,
+                        AppDatabase::class.java,
+                        "edgeflow_database"
+                    )
+                    .addCallback(DatabasePrepopulateCallback())
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }
