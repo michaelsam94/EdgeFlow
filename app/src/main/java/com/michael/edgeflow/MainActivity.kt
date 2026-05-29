@@ -15,6 +15,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,6 +31,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -39,9 +41,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.michael.edgeflow.data.EdgeFlowRepository
+import com.michael.edgeflow.model.DefaultEdgeConfiguration
 import com.michael.edgeflow.model.EdgeZone
 import com.michael.edgeflow.model.GestureAction
 import com.michael.edgeflow.model.GestureEventLog
+import com.michael.edgeflow.model.PieMenuItem
 import com.michael.edgeflow.model.ScreenEdge
 import com.michael.edgeflow.ui.theme.MyApplicationTheme
 import com.michael.edgeflow.service.EdgeOverlayService
@@ -129,6 +133,24 @@ fun AppMainLayout(
     val zonesList by repository.observeZones.collectAsStateWithLifecycle(initialValue = emptyList())
     val recentLogs by repository.observeRecentLogs(50).collectAsStateWithLifecycle(initialValue = emptyList())
     var editingZone by remember { mutableStateOf<EdgeZone?>(null) }
+    var editingMenuItems by remember { mutableStateOf<List<PieMenuItem>?>(null) }
+    val fixedZones = remember(zonesList) { fixedAreaZones(zonesList) }
+
+    fun startEditingArea(zone: EdgeZone) {
+        editingZone = zone
+        editingMenuItems = null
+        selectedSubTab = "zones"
+        coroutineScope.launch(Dispatchers.IO) {
+            val menuId = menuIdForZone(zone)
+            val storedItems = repository.getPieItemsForMenu(menuId)
+            val items = menuItemsForEditor(menuId, storedItems)
+            withContext(Dispatchers.Main) {
+                if (editingZone?.id == zone.id) {
+                    editingMenuItems = items
+                }
+            }
+        }
+    }
 
     val primaryAccentColor = remember(themeColorHex) {
         runCatching { Color(android.graphics.Color.parseColor(themeColorHex)) }.getOrElse { Color(0xFF1B6EF3) }
@@ -224,7 +246,7 @@ fun AppMainLayout(
                                     color = primaryAccentColor
                                 )
                                 Text(
-                                    text = "Hover to scan. Tap side tracks to configure boundaries.",
+                                    text = "Tap an edge area to edit its five hold + swipe actions.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -238,13 +260,10 @@ fun AppMainLayout(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     InteractivePhoneIllustration(
-                                        zones = zonesList,
+                                        zones = fixedZones,
                                         primaryColor = primaryAccentColor,
                                         handleAlpha = handleAlpha,
-                                        onZoneClicked = { zone ->
-                                            editingZone = zone
-                                            selectedSubTab = "zones"
-                                        }
+                                        onZoneClicked = ::startEditingArea
                                     )
                                 }
 
@@ -309,18 +328,22 @@ fun AppMainLayout(
                                         }
                                     )
                                     "zones" -> ZonesListPanelView(
-                                        zones = zonesList,
+                                        zones = fixedZones,
                                         editingZone = editingZone,
+                                        editingMenuItems = editingMenuItems,
                                         primaryColor = primaryAccentColor,
-                                        onEditStart = { editingZone = it },
-                                        onEditCancel = { editingZone = null },
-                                        onSaveZone = { updated ->
+                                        onEditStart = ::startEditingArea,
+                                        onEditCancel = {
+                                            editingZone = null
+                                            editingMenuItems = null
+                                        },
+                                        onSaveMenuItems = { menuId, items ->
                                             coroutineScope.launch(Dispatchers.IO) {
-                                                val replaced = zonesList.map { if (it.id == updated.id) updated else it }
-                                                repository.saveZones(replaced)
+                                                repository.savePieItemsForMenu(menuId, items)
                                                 withContext(Dispatchers.Main) {
                                                     editingZone = null
-                                                    Toast.makeText(context, "Zone updated successfully", Toast.LENGTH_SHORT).show()
+                                                    editingMenuItems = null
+                                                    Toast.makeText(context, "Area actions updated successfully", Toast.LENGTH_SHORT).show()
                                                 }
                                             }
                                         }
@@ -374,6 +397,53 @@ fun RowOrColumnAdaptiveContainer(content: @Composable RowScope.() -> Unit) {
                 )
             }
         }
+    }
+}
+
+fun fixedAreaZones(savedZones: List<EdgeZone>): List<EdgeZone> {
+    val savedById = savedZones.associateBy { it.id }
+    return DefaultEdgeConfiguration.zones().map { defaultZone ->
+        val savedZone = savedById[defaultZone.id]
+        defaultZone.copy(action = savedZone?.action ?: defaultZone.action)
+    }
+}
+
+fun menuIdForZone(zone: EdgeZone): String {
+    return (zone.action as? GestureAction.OpenPieMenu)?.menuId ?: "menu_${zone.id}"
+}
+
+fun menuItemsForEditor(menuId: String, storedItems: List<PieMenuItem>): List<PieMenuItem> {
+    val defaults = DefaultEdgeConfiguration.defaultItemsForMenu(menuId)
+    val sourceItems = storedItems.ifEmpty { defaults }
+    return (0 until 5).map { index ->
+        sourceItems.getOrNull(index)
+            ?: defaults.getOrNull(index)
+            ?: PieMenuItem(
+                id = "${menuId}_item_$index",
+                label = GestureAction.Back.label,
+                action = GestureAction.Back,
+                angleDegrees = index * 45f
+            )
+    }
+}
+
+fun supportedMenuActions(): List<GestureAction> = listOf(
+    GestureAction.Back,
+    GestureAction.Home,
+    GestureAction.Recents,
+    GestureAction.Notifications,
+    GestureAction.QuickSettings,
+    GestureAction.VolumeUp,
+    GestureAction.VolumeDown,
+    GestureAction.SplitScreen
+)
+
+private fun String.positionInitial(): String {
+    return when {
+        contains("Top", ignoreCase = true) -> "T"
+        contains("Middle", ignoreCase = true) -> "M"
+        contains("Bottom", ignoreCase = true) -> "B"
+        else -> take(1).uppercase()
     }
 }
 
@@ -561,8 +631,20 @@ fun InteractivePhoneIllustration(
             .fillMaxHeight()
             .width(220.dp)
             .clip(RoundedCornerShape(32.dp))
-            .clickable {
-                // Background showcase
+            .pointerInput(zones) {
+                detectTapGestures { offset ->
+                    val side = when {
+                        offset.x <= 52f -> ScreenEdge.LEFT
+                        offset.x >= size.width - 52f -> ScreenEdge.RIGHT
+                        else -> null
+                    }
+                    if (side != null) {
+                        val yFraction = ((offset.y - 15f) / (size.height - 30f)).coerceIn(0f, 1f)
+                        zones.firstOrNull { zone ->
+                            zone.edge == side && yFraction >= zone.startFraction && yFraction <= zone.endFraction
+                        }?.let(onZoneClicked)
+                    }
+                }
             }
     ) {
         val w = size.width
@@ -807,10 +889,11 @@ fun DashboardPanelView(
 fun ZonesListPanelView(
     zones: List<EdgeZone>,
     editingZone: EdgeZone?,
+    editingMenuItems: List<PieMenuItem>?,
     primaryColor: Color,
     onEditStart: (EdgeZone) -> Unit,
     onEditCancel: () -> Unit,
-    onSaveZone: (EdgeZone) -> Unit
+    onSaveMenuItems: (String, List<PieMenuItem>) -> Unit
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         if (editingZone == null) {
@@ -820,13 +903,13 @@ fun ZonesListPanelView(
                     .padding(16.dp)
             ) {
                 Text(
-                    "Configured Edge Zones",
+                    "Edge Areas",
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    "Assign actions and vertical boundaries to change sidebar responses.",
+                    "Each area opens a five-action menu after hold + swipe inward.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 12.dp)
@@ -836,99 +919,116 @@ fun ZonesListPanelView(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    items(zones) { zone ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onEditStart(zone) },
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .background(primaryColor.copy(alpha = 0.1f), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Default.Build,
-                                        contentDescription = "Zone",
-                                        tint = primaryColor,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(14.dp))
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = zone.name,
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                    Text(
-                                        text = "Trigger Action: ${zone.action.label}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = primaryColor,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        text = "Height span: ${(zone.startFraction * 100).toInt()}% to ${(zone.endFraction * 100).toInt()}%",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                Icon(
-                                    Icons.Default.Edit,
-                                    contentDescription = "Edit",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                )
-                            }
+                    listOf(ScreenEdge.LEFT, ScreenEdge.RIGHT).forEach { edge ->
+                        item {
+                            Text(
+                                text = if (edge == ScreenEdge.LEFT) "Left Edge" else "Right Edge",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                            )
+                        }
+                        items(zones.filter { it.edge == edge }) { zone ->
+                            AreaCard(
+                                zone = zone,
+                                primaryColor = primaryColor,
+                                onClick = { onEditStart(zone) }
+                            )
                         }
                     }
                 }
             }
         } else {
-            ZoneEditorForm(
+            ZoneMenuEditorForm(
                 zone = editingZone,
+                menuItems = editingMenuItems,
                 primaryColor = primaryColor,
                 onCancel = onEditCancel,
-                onSave = onSaveZone
+                onSave = onSaveMenuItems
             )
         }
     }
 }
 
 @Composable
-fun ZoneEditorForm(
+fun AreaCard(
     zone: EdgeZone,
     primaryColor: Color,
-    onCancel: () -> Unit,
-    onSave: (EdgeZone) -> Unit
+    onClick: () -> Unit
 ) {
-    var zoneName by remember { mutableStateOf(zone.name) }
-    var startFrac by remember { mutableStateOf(zone.startFraction) }
-    var endFrac by remember { mutableStateOf(zone.endFraction) }
-    var selectedActionDbString by remember { mutableStateOf(zone.action.toDbString()) }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(primaryColor.copy(alpha = 0.1f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = zone.name.positionInitial(),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = primaryColor
+                )
+            }
 
-    val systemActionsList = listOf(
-        Pair("BACK", "System Back Action"),
-        Pair("HOME", "System Home Action"),
-        Pair("RECENTS", "Recent App List"),
-        Pair("NOTIFICATIONS", "Notification Drawer Pull"),
-        Pair("QUICK_SETTINGS", "Quick Settings Control Toggle"),
-        Pair("VOLUME_UP", "Raise volume (+)"),
-        Pair("VOLUME_DOWN", "Lower volume (-)"),
-        Pair("SPLIT_SCREEN", "Toggle Split-Screen Layout"),
-        Pair("PIE_MENU:Launcher", "Floating Circular Ring Launcher")
-    )
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = zone.name,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = "Opens 5 custom actions",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = primaryColor,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Hold, then swipe inward from this edge area.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Icon(
+                Icons.Default.Edit,
+                contentDescription = "Edit",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            )
+        }
+    }
+}
+
+@Composable
+fun ZoneMenuEditorForm(
+    zone: EdgeZone,
+    menuItems: List<PieMenuItem>?,
+    primaryColor: Color,
+    onCancel: () -> Unit,
+    onSave: (String, List<PieMenuItem>) -> Unit
+) {
+    val menuId = remember(zone) { menuIdForZone(zone) }
+    var editableItems by remember(menuId, menuItems) {
+        mutableStateOf(menuItems?.let { menuItemsForEditor(menuId, it) })
+    }
+
+    LaunchedEffect(menuId, menuItems) {
+        editableItems = menuItems?.let { menuItemsForEditor(menuId, it) }
+    }
 
     Column(
         modifier = Modifier
@@ -942,7 +1042,7 @@ fun ZoneEditorForm(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "Configure Edge Track",
+                "Edit ${zone.name} Actions",
                 fontWeight = FontWeight.ExtraBold,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
@@ -955,114 +1055,132 @@ fun ZoneEditorForm(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        OutlinedTextField(
-            value = zoneName,
-            onValueChange = { zoneName = it },
-            label = { Text("Friendly Track Name") },
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = primaryColor),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
         Text(
-            "Vertical Handle Bounds (${(startFrac * 100).toInt()}% to ${(endFrac * 100).toInt()}%)",
+            "Five-action hold + swipe menu",
             fontWeight = FontWeight.Bold,
             style = MaterialTheme.typography.bodyMedium
         )
         Text(
-            "Determine where along the vertical screen border this gesture track responds.",
+            "Choose the system action assigned to each menu slot. Area boundaries stay fixed.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text("Start Point (0% = top)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Slider(
-                value = startFrac,
-                onValueChange = { startFrac = it.coerceAtMost(endFrac - 0.05f) },
-                valueRange = 0.0f..1.0f,
-                colors = SliderDefaults.colors(thumbColor = primaryColor, activeTrackColor = primaryColor)
-            )
-
-            Text("End Point (100% = bottom)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Slider(
-                value = endFrac,
-                onValueChange = { endFrac = it.coerceAtLeast(startFrac + 0.05f) },
-                valueRange = 0.0f..1.0f,
-                colors = SliderDefaults.colors(thumbColor = primaryColor, activeTrackColor = primaryColor)
-            )
-        }
-
         Spacer(modifier = Modifier.height(16.dp))
 
-        Text(
-            "Select Gesture Shortcut Action",
-            fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(bottom = 8.dp)
-        )
-
-        systemActionsList.forEach { pair ->
-            val isSelected = pair.first == selectedActionDbString
-            Surface(
+        val items = editableItems
+        if (items == null) {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { selectedActionDbString = pair.first },
-                color = if (isSelected) primaryColor.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surface,
-                border = BorderStroke(
-                    1.dp,
-                    if (isSelected) primaryColor else MaterialTheme.colorScheme.outlineVariant
-                )
+                    .height(180.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = isSelected,
-                        onClick = { selectedActionDbString = pair.first },
-                        colors = RadioButtonDefaults.colors(selectedColor = primaryColor)
+                CircularProgressIndicator(color = primaryColor)
+            }
+        } else {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items.forEachIndexed { index, item ->
+                    PieMenuSlotEditor(
+                        slotNumber = index + 1,
+                        item = item,
+                        primaryColor = primaryColor,
+                        onActionSelected = { action ->
+                            editableItems = items.mapIndexed { itemIndex, existing ->
+                                if (itemIndex == index) {
+                                    existing.copy(action = action, label = action.label)
+                                } else {
+                                    existing
+                                }
+                            }
+                        }
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            pair.second,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            "Trigger: ${pair.first}",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Button(
+                onClick = { onSave(menuId, items) },
+                colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Save 5 Actions", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun PieMenuSlotEditor(
+    slotNumber: Int,
+    item: PieMenuItem,
+    primaryColor: Color,
+    onActionSelected: (GestureAction) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .background(primaryColor.copy(alpha = 0.12f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    slotNumber.toString(),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = primaryColor,
+                    fontSize = 13.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.label,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = "Slot angle: ${item.angleDegrees.toInt()} deg",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Box {
+                TextButton(onClick = { expanded = true }) {
+                    Text("Change", color = primaryColor, fontWeight = FontWeight.Bold)
+                }
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false }
+                ) {
+                    supportedMenuActions().forEach { action ->
+                        DropdownMenuItem(
+                            text = { Text(action.label) },
+                            onClick = {
+                                expanded = false
+                                onActionSelected(action)
+                            }
                         )
                     }
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        Button(
-            onClick = {
-                val updatedZone = zone.copy(
-                    name = zoneName,
-                    startFraction = startFrac,
-                    endFraction = endFrac,
-                    action = GestureAction.fromDbString(selectedActionDbString)
-                )
-                onSave(updatedZone)
-            },
-            colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Save Boundary Boundaries", fontWeight = FontWeight.Bold)
         }
     }
 }
