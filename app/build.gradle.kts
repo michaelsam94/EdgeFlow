@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -6,27 +8,43 @@ plugins {
   alias(libs.plugins.secrets)
 }
 
+if (gradle.startParameter.taskNames.any {
+    it.equals("generatePlayStoreAssets", ignoreCase = true) ||
+      it.contains("Roborazzi", ignoreCase = true)
+  }) {
+  extra["screenshot"] = true
+}
+
+val keystoreProperties = Properties().apply {
+  val keystorePropertiesFile = rootProject.file("key.properties")
+  if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.inputStream().use { load(it) }
+  }
+}
+
 android {
-  namespace = "com.example"
+  namespace = "com.michael.edgeflow"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.edgeflow.gswrtz"
+    applicationId = "com.michael.edgeflow"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 9
+    versionName = "1.0.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keystorePath = System.getenv("KEYSTORE_PATH")
+        ?: keystoreProperties.getProperty("storeFile")?.let { rootProject.file(it).path }
+        ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      storePassword = System.getenv("STORE_PASSWORD") ?: keystoreProperties.getProperty("storePassword")
+      keyAlias = System.getenv("KEY_ALIAS") ?: keystoreProperties.getProperty("keyAlias", "upload")
+      keyPassword = System.getenv("KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword")
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -55,7 +73,37 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        val screenshotTests = project.hasProperty("screenshot")
+        it.inputs.property("screenshotTestsEnabled", screenshotTests)
+        if (screenshotTests) {
+          it.maxParallelForks = 1
+          it.maxHeapSize = "2048m"
+          it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+        }
+        it.useJUnit {
+          if (screenshotTests) {
+            includeCategories("com.michael.edgeflow.playstore.PlayStoreScreenshotTests")
+          } else {
+            excludeCategories("com.michael.edgeflow.playstore.PlayStoreScreenshotTests")
+          }
+        }
+      }
+    }
+  }
+}
+
+roborazzi {
+  outputDir.set(file("${rootProject.projectDir}/play-store"))
+}
+
+tasks.register("generatePlayStoreAssets") {
+  group = "publishing"
+  description = "Generate Play Store screenshots, feature graphic, and app icon via Roborazzi"
+  dependsOn("recordRoborazziDebug")
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files

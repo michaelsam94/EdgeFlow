@@ -54,7 +54,14 @@ object DefaultEdgeConfiguration {
 
         return defaults.map { defaultItem ->
             val storedItem = storedById[defaultItem.id]
-            storedItem?.copy(id = defaultItem.id, angleDegrees = defaultItem.angleDegrees) ?: defaultItem
+            val legacyDefault = legacyDefaultItemsForMenu(menuId).firstOrNull { it.id == defaultItem.id }
+            when {
+                storedItem == null -> defaultItem
+                legacyDefault != null &&
+                    storedItem.action == legacyDefault.action &&
+                    storedItem.label == legacyDefault.label -> defaultItem
+                else -> storedItem.copy(id = defaultItem.id, angleDegrees = defaultItem.angleDegrees)
+            }
         }
     }
 
@@ -79,13 +86,30 @@ object DefaultEdgeConfiguration {
 
     private fun defaultActionsFor(zoneId: String): List<GestureAction> {
         return when (zoneId) {
+            "left_top" -> supportedActions().subList(0, 5)
+            "left_middle" -> supportedActions().subList(5, 10)
+            "left_bottom" -> supportedActions().subList(10, 15)
+            "right_top" -> supportedActions().subList(15, 20)
+            "right_middle" -> supportedActions().subList(20, 25)
+            "right_bottom" -> supportedActions().subList(25, 30)
+            else -> fallbackActions()
+        }
+    }
+
+    private fun legacyDefaultItemsForMenu(menuId: String): List<PieMenuItem> {
+        val zoneId = menuId.removePrefix("menu_")
+        val actions = when (zoneId) {
             "left_top" -> listOf(GestureAction.Back, GestureAction.Home, GestureAction.Recents, GestureAction.Notifications, GestureAction.QuickSettings)
             "left_middle" -> listOf(GestureAction.Back, GestureAction.VolumeDown, GestureAction.VolumeUp, GestureAction.Home, GestureAction.Recents)
             "left_bottom" -> listOf(GestureAction.Back, GestureAction.Home, GestureAction.SplitScreen, GestureAction.Notifications, GestureAction.QuickSettings)
             "right_top" -> listOf(GestureAction.Home, GestureAction.Recents, GestureAction.Notifications, GestureAction.QuickSettings, GestureAction.Back)
             "right_middle" -> listOf(GestureAction.VolumeUp, GestureAction.VolumeDown, GestureAction.Home, GestureAction.Recents, GestureAction.Back)
             "right_bottom" -> listOf(GestureAction.SplitScreen, GestureAction.Home, GestureAction.Recents, GestureAction.Notifications, GestureAction.Back)
-            else -> fallbackActions()
+            else -> return emptyList()
+        }
+
+        return actions.mapIndexed { index, action ->
+            PieMenuItem("${menuId}_item_$index", action.label, action, index * 45f)
         }
     }
 
@@ -101,6 +125,39 @@ object DefaultEdgeConfiguration {
         GestureAction.Recents,
         GestureAction.Notifications,
         GestureAction.QuickSettings
+    )
+
+    fun supportedActions(): List<GestureAction> = listOf(
+        GestureAction.Back,
+        GestureAction.Home,
+        GestureAction.Recents,
+        GestureAction.Notifications,
+        GestureAction.QuickSettings,
+        GestureAction.VolumeUp,
+        GestureAction.VolumeDown,
+        GestureAction.VolumeMute,
+        GestureAction.SplitScreen,
+        GestureAction.PowerDialog,
+        GestureAction.LockScreen,
+        GestureAction.TakeScreenshot,
+        GestureAction.AccessibilityButton,
+        GestureAction.AccessibilityButtonChooser,
+        GestureAction.AccessibilityShortcut,
+        GestureAction.AccessibilityAllApps,
+        GestureAction.DismissNotificationShade,
+        GestureAction.Menu,
+        GestureAction.DpadUp,
+        GestureAction.DpadDown,
+        GestureAction.DpadLeft,
+        GestureAction.DpadRight,
+        GestureAction.DpadCenter,
+        GestureAction.HeadsetHook,
+        GestureAction.MediaPlayPause,
+        GestureAction.MediaNext,
+        GestureAction.MediaPrevious,
+        GestureAction.MediaStop,
+        GestureAction.OpenSettings,
+        GestureAction.OpenAccessibilitySettings
     )
 
     private const val MENU_ITEM_COUNT = 5

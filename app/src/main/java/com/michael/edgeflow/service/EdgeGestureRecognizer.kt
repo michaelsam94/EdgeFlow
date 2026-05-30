@@ -4,8 +4,12 @@ import com.michael.edgeflow.model.ScreenEdge
 import kotlin.math.hypot
 
 class EdgeGestureRecognizer(private val thresholdPx: Float) {
-    fun shouldOpenMenu(edge: ScreenEdge, holdArmed: Boolean, deltaX: Float): Boolean {
-        if (!holdArmed) return false
+    fun shouldOpenMenu(
+        edge: ScreenEdge,
+        holdArmed: Boolean,
+        deltaX: Float,
+        normalSwipeEnabled: Boolean = false
+    ): Boolean {
         return when (edge) {
             ScreenEdge.LEFT -> deltaX > thresholdPx
             ScreenEdge.RIGHT -> deltaX < -thresholdPx

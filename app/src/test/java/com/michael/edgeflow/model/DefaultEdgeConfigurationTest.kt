@@ -31,6 +31,7 @@ class DefaultEdgeConfigurationTest {
         val zones = DefaultEdgeConfiguration.zones()
         val menuIds = zones.map { (it.action as GestureAction.OpenPieMenu).menuId }
         val itemsByMenu = DefaultEdgeConfiguration.pieItemsByMenu()
+        val allActions = itemsByMenu.values.flatten().map { it.action }
 
         assertEquals(6, menuIds.distinct().size)
         zones.forEach { zone ->
@@ -40,7 +41,38 @@ class DefaultEdgeConfigurationTest {
             assertEquals(5, itemsByMenu.getValue(menuId).size)
         }
         assertEquals(30, itemsByMenu.values.sumOf { it.size })
-        assertTrue(itemsByMenu.values.flatten().all { it.action !is GestureAction.OpenPieMenu })
+        assertTrue(allActions.all { it !is GestureAction.OpenPieMenu })
+        assertEquals(6, itemsByMenu.values.map { items -> items.map { it.action } }.distinct().size)
+        assertEquals(DefaultEdgeConfiguration.supportedActions(), allActions)
+        assertEquals(30, allActions.distinct().size)
+    }
+
+    @Test
+    fun `all supported actions round trip through database strings`() {
+        val actions = DefaultEdgeConfiguration.supportedActions()
+
+        assertEquals(30, actions.size)
+        assertEquals(30, actions.map { it.toDbString() }.distinct().size)
+        actions.forEach { action ->
+            assertEquals(action, GestureAction.fromDbString(action.toDbString()))
+        }
+    }
+
+    @Test
+    fun `launch app actions round trip through database strings with punctuation in labels`() {
+        val action = GestureAction.LaunchApp(
+            packageName = "com.example.notes",
+            appLabel = "Notes: Work & Home"
+        )
+
+        assertEquals(action, GestureAction.fromDbString(action.toDbString()))
+    }
+
+    @Test
+    fun `legacy launch app database strings remain readable`() {
+        val action = GestureAction.fromDbString("LAUNCH_APP:com.example.notes:Notes")
+
+        assertEquals(GestureAction.LaunchApp("com.example.notes", "Notes"), action)
     }
 
     @Test
@@ -96,6 +128,24 @@ class DefaultEdgeConfigurationTest {
         assertEquals("Custom Two", canonicalItems[2].label)
         assertEquals(defaults[3], canonicalItems[3])
         assertEquals(defaults[4], canonicalItems[4])
+    }
+
+    @Test
+    fun `canonical menu items refresh legacy untouched defaults`() {
+        val menuId = DefaultEdgeConfiguration.menuIdForZone("left_top")
+        val oldDefaultItems = listOf(
+            GestureAction.Back,
+            GestureAction.Home,
+            GestureAction.Recents,
+            GestureAction.Notifications,
+            GestureAction.QuickSettings
+        ).mapIndexed { index, action ->
+            PieMenuItem("${menuId}_item_$index", action.label, action, index * 45f)
+        }
+
+        val canonicalItems = DefaultEdgeConfiguration.canonicalItemsForMenu(menuId, oldDefaultItems)
+
+        assertEquals(DefaultEdgeConfiguration.defaultItemsForMenu(menuId), canonicalItems)
     }
 
     @Test

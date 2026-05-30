@@ -2,7 +2,9 @@ package com.michael.edgeflow
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
@@ -13,9 +15,9 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -54,6 +57,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.pow
 
+object AccessibilityDisclosureCopy {
+    const val title = "Accessibility Services API disclosure"
+    const val description = "EdgeFlow requires the Accessibility Services API so your edge gestures can perform Android system actions such as Back, Home, Recents, Notifications, Quick Settings, and other shortcuts you choose."
+    const val dataUse = "EdgeFlow uses Accessibility Services only to detect EdgeFlow gesture interactions and trigger the selected system action. EdgeFlow does not collect, store, or share personal or sensitive data through Accessibility Services, including messages, passwords, payment details, or screen content from other apps."
+    const val consent = "Tap Continue only if you understand why Accessibility access is required and how it is used. You can turn this permission off at any time in Android Settings."
+}
+
 class MainActivity : ComponentActivity() {
 
     private lateinit var repository: EdgeFlowRepository
@@ -68,6 +78,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            var edgeFlowEnabled by remember { mutableStateOf(repository.isEdgeFlowEnabled()) }
             var hapticEnabled by remember { mutableStateOf(repository.isHapticEnabled()) }
             var visualFeedbackEnabled by remember { mutableStateOf(repository.isVisualFeedbackEnabled()) }
             var currentThemeHex by remember { mutableStateOf(repository.getHandleColorHex()) }
@@ -80,11 +91,16 @@ class MainActivity : ComponentActivity() {
                     AppMainLayout(
                         repository = repository,
                         themeColorHex = currentThemeHex,
+                        edgeFlowEnabled = edgeFlowEnabled,
                         hapticEnabled = hapticEnabled,
                         visualFeedbackEnabled = visualFeedbackEnabled,
                         onThemeColorChange = { hex ->
                             repository.setHandleColorHex(hex)
                             currentThemeHex = hex
+                        },
+                        onEdgeFlowToggle = { enabled ->
+                            repository.setEdgeFlowEnabled(enabled)
+                            edgeFlowEnabled = enabled
                         },
                         onHapticToggle = { enabled ->
                             repository.setHapticEnabled(enabled)
@@ -105,9 +121,11 @@ class MainActivity : ComponentActivity() {
 fun AppMainLayout(
     repository: EdgeFlowRepository,
     themeColorHex: String,
+    edgeFlowEnabled: Boolean,
     hapticEnabled: Boolean,
     visualFeedbackEnabled: Boolean,
     onThemeColorChange: (String) -> Unit,
+    onEdgeFlowToggle: (Boolean) -> Unit,
     onHapticToggle: (Boolean) -> Unit,
     onVisualFeedbackToggle: (Boolean) -> Unit
 ) {
@@ -117,6 +135,7 @@ fun AppMainLayout(
     var isOverlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var isAccessibilityEnabled by remember { mutableStateOf(isAccessibilityServiceEnabled(context)) }
     var sandboxBypassActive by remember { mutableStateOf(false) }
+    var showAccessibilityDisclosure by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -212,8 +231,7 @@ fun AppMainLayout(
                             }
                         },
                         onOpenAccessibilitySettings = {
-                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                            context.startActivity(intent)
+                            showAccessibilityDisclosure = true
                         },
                         onBypass = {
                             sandboxBypassActive = true
@@ -222,12 +240,10 @@ fun AppMainLayout(
                     )
                 }
                 else -> {
-                    RowOrColumnAdaptiveContainer {
+                    AdaptiveMainPanels(
+                        visualizerPanel = { panelModifier ->
                         Card(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .padding(16.dp),
+                            modifier = panelModifier,
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                             shape = RoundedCornerShape(24.dp),
@@ -300,12 +316,10 @@ fun AppMainLayout(
                                 }
                             }
                         }
-
+                        },
+                        actionPanel = { panelModifier ->
                         Card(
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .fillMaxHeight()
-                                .padding(end = 16.dp, top = 16.dp, bottom = 16.dp),
+                            modifier = panelModifier,
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)),
                             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                             shape = RoundedCornerShape(24.dp)
@@ -332,6 +346,7 @@ fun AppMainLayout(
                                         editingZone = editingZone,
                                         editingMenuItems = editingMenuItems,
                                         primaryColor = primaryAccentColor,
+                                        loadMenuItems = repository::getPieItemsForMenu,
                                         onEditStart = ::startEditingArea,
                                         onEditCancel = {
                                             editingZone = null
@@ -350,12 +365,14 @@ fun AppMainLayout(
                                     )
                                     "settings" -> SettingsPanelView(
                                         themeColorHex = themeColorHex,
+                                        edgeFlowEnabled = edgeFlowEnabled,
                                         hapticEnabled = hapticEnabled,
                                         visualFeedbackEnabled = visualFeedbackEnabled,
                                         handleThickness = handleThickness,
                                         handleAlpha = handleAlpha,
                                         primaryColor = primaryAccentColor,
                                         onThemeColorChange = onThemeColorChange,
+                                        onEdgeFlowToggle = onEdgeFlowToggle,
                                         onHapticToggle = onHapticToggle,
                                         onVisualFeedbackToggle = onVisualFeedbackToggle,
                                         onThicknessChange = {
@@ -370,30 +387,64 @@ fun AppMainLayout(
                                 }
                             }
                         }
-                    }
+                        }
+                    )
                 }
+            }
+
+            if (showAccessibilityDisclosure) {
+                AccessibilityDisclosureDialog(
+                    onDismiss = { showAccessibilityDisclosure = false },
+                    onContinue = {
+                        showAccessibilityDisclosure = false
+                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        context.startActivity(intent)
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-fun RowOrColumnAdaptiveContainer(content: @Composable RowScope.() -> Unit) {
+fun AdaptiveMainPanels(
+    visualizerPanel: @Composable (Modifier) -> Unit,
+    actionPanel: @Composable (Modifier) -> Unit
+) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth > 680.dp
         if (isWide) {
-            Row(modifier = Modifier.fillMaxSize(), content = content)
+            Row(modifier = Modifier.fillMaxSize()) {
+                visualizerPanel(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(16.dp)
+                )
+                actionPanel(
+                    Modifier
+                        .weight(1.2f)
+                        .fillMaxHeight()
+                        .padding(end = 16.dp, top = 16.dp, bottom = 16.dp)
+                )
+            }
         } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier
+                visualizerPanel(
+                    Modifier
                         .fillMaxWidth()
-                        .height(420.dp),
-                    content = content
+                        .height(520.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 16.dp)
+                )
+                actionPanel(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
                 )
             }
         }
@@ -412,16 +463,36 @@ fun menuItemsForEditor(menuId: String, storedItems: List<PieMenuItem>): List<Pie
     return DefaultEdgeConfiguration.canonicalItemsForMenu(menuId, storedItems)
 }
 
-fun supportedMenuActions(): List<GestureAction> = listOf(
-    GestureAction.Back,
-    GestureAction.Home,
-    GestureAction.Recents,
-    GestureAction.Notifications,
-    GestureAction.QuickSettings,
-    GestureAction.VolumeUp,
-    GestureAction.VolumeDown,
-    GestureAction.SplitScreen
+fun supportedMenuActions(): List<GestureAction> = DefaultEdgeConfiguration.supportedActions()
+
+data class LaunchableAppInfo(
+    val packageName: String,
+    val label: String
 )
+
+fun installedLaunchableApps(context: Context): List<LaunchableAppInfo> {
+    val packageManager = context.packageManager
+    val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val activities = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        packageManager.queryIntentActivities(
+            launchIntent,
+            PackageManager.ResolveInfoFlags.of(0)
+        )
+    } else {
+        @Suppress("DEPRECATION")
+        packageManager.queryIntentActivities(launchIntent, 0)
+    }
+
+    return activities
+        .mapNotNull { resolveInfo ->
+            val packageName = resolveInfo.activityInfo?.packageName ?: return@mapNotNull null
+            val label = resolveInfo.loadLabel(packageManager)?.toString()?.takeIf { it.isNotBlank() }
+                ?: packageName
+            LaunchableAppInfo(packageName = packageName, label = label)
+        }
+        .distinctBy { it.packageName }
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+}
 
 private fun String.positionInitial(): String {
     return when {
@@ -429,6 +500,15 @@ private fun String.positionInitial(): String {
         contains("Middle", ignoreCase = true) -> "M"
         contains("Bottom", ignoreCase = true) -> "B"
         else -> take(1).uppercase()
+    }
+}
+
+private fun String.positionName(): String {
+    return when {
+        contains("Top", ignoreCase = true) -> "Top"
+        contains("Middle", ignoreCase = true) -> "Middle"
+        contains("Bottom", ignoreCase = true) -> "Bottom"
+        else -> this
     }
 }
 
@@ -586,7 +666,7 @@ fun PermissionDoctorView(
                         colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Enable", fontSize = 12.sp)
+                        Text("Review", fontSize = 12.sp)
                     }
                 }
             }
@@ -605,13 +685,64 @@ fun PermissionDoctorView(
 }
 
 @Composable
+fun AccessibilityDisclosureDialog(
+    onDismiss: () -> Unit,
+    onContinue: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Info,
+                contentDescription = null
+            )
+        },
+        title = {
+            Text(
+                text = AccessibilityDisclosureCopy.title,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = AccessibilityDisclosureCopy.description,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = AccessibilityDisclosureCopy.dataUse,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = AccessibilityDisclosureCopy.consent,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onContinue) {
+                Text("Continue")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
 fun InteractivePhoneIllustration(
     zones: List<EdgeZone>,
     primaryColor: Color,
     handleAlpha: Float,
     onZoneClicked: (EdgeZone) -> Unit
 ) {
-    Canvas(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxHeight()
             .width(220.dp)
@@ -632,103 +763,117 @@ fun InteractivePhoneIllustration(
                 }
             }
     ) {
-        val w = size.width
-        val h = size.height
-
-        // 1. Draw Outer Physical Phone Shell
-        drawRoundRect(
-            color = Color(0xFF1E293B),
-            topLeft = Offset(10f, 10f),
-            size = Size(w - 20f, h - 20f),
-            cornerRadius = CornerRadius(80f, 80f),
-            style = Fill
-        )
-        drawRoundRect(
-            color = Color(0xFF64748B),
-            topLeft = Offset(10f, 10f),
-            size = Size(w - 20f, h - 20f),
-            cornerRadius = CornerRadius(80f, 80f),
-            style = Stroke(6f)
-        )
-
-        // 2. Mock Camera notch
-        drawCircle(
-            color = Color(0xFF0F172A),
-            radius = 12f,
-            center = Offset(w / 2f, 40f)
-        )
-
-        // 3. Mock Home bar indicator
-        drawRoundRect(
-            color = Color(0xFF475569),
-            topLeft = Offset(w / 2f - 40f, h - 25f),
-            size = Size(80f, 8f),
-            cornerRadius = CornerRadius(4f, 4f)
-        )
-
-        // 4. Draw LEFT Zone regions
-        val leftZones = zones.filter { it.edge == ScreenEdge.LEFT }
-        leftZones.forEach { zone ->
-            val startY = 15f + zone.startFraction * (h - 30f)
-            val endY = 15f + zone.endFraction * (h - 30f)
-            val handleHeight = endY - startY
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
 
             drawRoundRect(
-                color = primaryColor.copy(alpha = handleAlpha * 1.5f),
-                topLeft = Offset(11f, startY),
-                size = Size(29f, handleHeight),
-                cornerRadius = CornerRadius(12f, 12f),
+                color = Color(0xFF1E293B),
+                topLeft = Offset(10f, 10f),
+                size = Size(w - 20f, h - 20f),
+                cornerRadius = CornerRadius(80f, 80f),
                 style = Fill
             )
             drawRoundRect(
-                color = primaryColor,
-                topLeft = Offset(11f, startY),
-                size = Size(29f, handleHeight),
-                cornerRadius = CornerRadius(12f, 12f),
-                style = Stroke(2f)
+                color = Color(0xFF64748B),
+                topLeft = Offset(10f, 10f),
+                size = Size(w - 20f, h - 20f),
+                cornerRadius = CornerRadius(80f, 80f),
+                style = Stroke(6f)
             )
-        }
-
-        // 5. Draw RIGHT Zone regions
-        val rightZones = zones.filter { it.edge == ScreenEdge.RIGHT }
-        rightZones.forEach { zone ->
-            val startY = 15f + zone.startFraction * (h - 30f)
-            val endY = 15f + zone.endFraction * (h - 30f)
-            val handleHeight = endY - startY
-
-            drawRoundRect(
-                color = primaryColor.copy(alpha = handleAlpha * 1.5f),
-                topLeft = Offset(w - 40f, startY),
-                size = Size(29f, handleHeight),
-                cornerRadius = CornerRadius(12f, 12f),
-                style = Fill
+            drawCircle(
+                color = Color(0xFF0F172A),
+                radius = 12f,
+                center = Offset(w / 2f, 40f)
             )
             drawRoundRect(
-                color = primaryColor,
-                topLeft = Offset(w - 40f, startY),
-                size = Size(29f, handleHeight),
-                cornerRadius = CornerRadius(12f, 12f),
-                style = Stroke(2f)
+                color = Color(0xFF475569),
+                topLeft = Offset(w / 2f - 40f, h - 25f),
+                size = Size(80f, 8f),
+                cornerRadius = CornerRadius(4f, 4f)
             )
+
+            zones.forEach { zone ->
+                val startY = 15f + zone.startFraction * (h - 30f)
+                val endY = 15f + zone.endFraction * (h - 30f)
+                val handleHeight = endY - startY
+                val handleX = if (zone.edge == ScreenEdge.LEFT) 11f else w - 40f
+
+                drawRoundRect(
+                    color = primaryColor.copy(alpha = handleAlpha * 1.5f),
+                    topLeft = Offset(handleX, startY),
+                    size = Size(29f, handleHeight),
+                    cornerRadius = CornerRadius(12f, 12f),
+                    style = Fill
+                )
+                drawRoundRect(
+                    color = primaryColor,
+                    topLeft = Offset(handleX, startY),
+                    size = Size(29f, handleHeight),
+                    cornerRadius = CornerRadius(12f, 12f),
+                    style = Stroke(2f)
+                )
+                drawLine(
+                    color = Color.White.copy(alpha = 0.18f),
+                    start = Offset(40f, startY),
+                    end = Offset(w - 40f, startY),
+                    strokeWidth = 2f
+                )
+            }
         }
 
-        // 6. Visual screen accent dividers mapping zone lines
-        leftZones.forEach { zone ->
-            val markY = 15f + zone.startFraction * (h - 30f)
-            drawLine(
-                color = Color.White.copy(alpha = 0.2f),
-                start = Offset(40f, markY),
-                end = Offset(w - 40f, markY),
-                strokeWidth = 2f
+        val usableHeight = maxHeight - 30.dp
+        zones.forEach { zone ->
+            val zoneTop = 15.dp + usableHeight * zone.startFraction
+            val zoneHeight = usableHeight * (zone.endFraction - zone.startFraction)
+            EdgeAreaBadge(
+                zone = zone,
+                primaryColor = primaryColor,
+                modifier = Modifier
+                    .align(if (zone.edge == ScreenEdge.LEFT) Alignment.TopStart else Alignment.TopEnd)
+                    .offset(
+                        x = if (zone.edge == ScreenEdge.LEFT) 46.dp else (-46).dp,
+                        y = zoneTop + 8.dp
+                    )
+                    .width(76.dp)
+                    .height((zoneHeight - 16.dp).coerceAtLeast(58.dp))
             )
         }
-        rightZones.forEach { zone ->
-            val markY = 15f + zone.startFraction * (h - 30f)
-            drawLine(
-                color = Color.White.copy(alpha = 0.2f),
-                start = Offset(40f, markY),
-                end = Offset(w - 40f, markY),
-                strokeWidth = 2f
+    }
+}
+
+@Composable
+fun EdgeAreaBadge(
+    zone: EdgeZone,
+    primaryColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = Color.White.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = zone.name.positionName(),
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "5 actions",
+                color = primaryColor.copy(alpha = 0.95f),
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -742,7 +887,7 @@ fun DashboardPanelView(
 ) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
             .padding(16.dp)
     ) {
         Row(
@@ -773,8 +918,8 @@ fun DashboardPanelView(
         if (recentLogs.isEmpty()) {
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .height(220.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -801,11 +946,10 @@ fun DashboardPanelView(
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
+            Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(recentLogs) { log ->
+                recentLogs.forEach { log ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -876,15 +1020,16 @@ fun ZonesListPanelView(
     editingZone: EdgeZone?,
     editingMenuItems: List<PieMenuItem>?,
     primaryColor: Color,
+    loadMenuItems: suspend (String) -> List<PieMenuItem>,
     onEditStart: (EdgeZone) -> Unit,
     onEditCancel: () -> Unit,
     onSaveMenuItems: (String, List<PieMenuItem>) -> Unit
 ) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxWidth()) {
         if (editingZone == null) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .padding(16.dp)
             ) {
                 Text(
@@ -900,24 +1045,22 @@ fun ZonesListPanelView(
                     modifier = Modifier.padding(bottom = 12.dp)
                 )
 
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     listOf(ScreenEdge.LEFT, ScreenEdge.RIGHT).forEach { edge ->
-                        item {
-                            Text(
-                                text = if (edge == ScreenEdge.LEFT) "Left Edge" else "Right Edge",
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-                            )
-                        }
-                        items(zones.filter { it.edge == edge }) { zone ->
+                        Text(
+                            text = if (edge == ScreenEdge.LEFT) "Left Edge" else "Right Edge",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                        zones.filter { it.edge == edge }.forEach { zone ->
                             AreaCard(
                                 zone = zone,
                                 primaryColor = primaryColor,
+                                loadMenuItems = loadMenuItems,
                                 onClick = { onEditStart(zone) }
                             )
                         }
@@ -940,8 +1083,20 @@ fun ZonesListPanelView(
 fun AreaCard(
     zone: EdgeZone,
     primaryColor: Color,
+    loadMenuItems: suspend (String) -> List<PieMenuItem>,
     onClick: () -> Unit
 ) {
+    val menuId = remember(zone) { menuIdForZone(zone) }
+    val previewItems by produceState(
+        initialValue = DefaultEdgeConfiguration.defaultItemsForMenu(menuId),
+        key1 = menuId
+    ) {
+        value = loadMenuItems(menuId)
+    }
+    val actionSummary = remember(previewItems) {
+        previewItems.take(5).joinToString("  |  ") { it.action.shortLabel }
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -977,15 +1132,19 @@ fun AreaCard(
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    text = "Opens 5 custom actions",
+                    text = actionSummary,
                     style = MaterialTheme.typography.bodySmall,
                     color = primaryColor,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Hold, then swipe inward from this edge area.",
+                    text = "Hold, then swipe inward to open this area menu.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -1017,9 +1176,8 @@ fun ZoneMenuEditorForm(
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
             .padding(16.dp)
-            .verticalScroll(rememberScrollState())
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1107,6 +1265,7 @@ fun PieMenuSlotEditor(
     onActionSelected: (GestureAction) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var showAppPicker by remember { mutableStateOf(false) }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1155,6 +1314,20 @@ fun PieMenuSlotEditor(
                     expanded = expanded,
                     onDismissRequest = { expanded = false }
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Launch app...") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Info,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            expanded = false
+                            showAppPicker = true
+                        }
+                    )
+                    HorizontalDivider()
                     supportedMenuActions().forEach { action ->
                         DropdownMenuItem(
                             text = { Text(action.label) },
@@ -1168,17 +1341,177 @@ fun PieMenuSlotEditor(
             }
         }
     }
+
+    if (showAppPicker) {
+        LaunchAppPickerDialog(
+            primaryColor = primaryColor,
+            onDismiss = { showAppPicker = false },
+            onAppSelected = { app ->
+                showAppPicker = false
+                onActionSelected(GestureAction.LaunchApp(app.packageName, app.label))
+            }
+        )
+    }
+}
+
+@Composable
+fun LaunchAppPickerDialog(
+    primaryColor: Color,
+    onDismiss: () -> Unit,
+    onAppSelected: (LaunchableAppInfo) -> Unit
+) {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var apps by remember { mutableStateOf<List<LaunchableAppInfo>?>(null) }
+
+    LaunchedEffect(context) {
+        apps = withContext(Dispatchers.Default) {
+            installedLaunchableApps(context)
+        }
+    }
+
+    val filteredApps = remember(apps, query) {
+        val normalizedQuery = query.trim()
+        val currentApps = apps.orEmpty()
+        if (normalizedQuery.isBlank()) {
+            currentApps
+        } else {
+            currentApps.filter { app ->
+                app.label.contains(normalizedQuery, ignoreCase = true) ||
+                    app.packageName.contains(normalizedQuery, ignoreCase = true)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                Icons.Default.Info,
+                contentDescription = null,
+                tint = primaryColor
+            )
+        },
+        title = {
+            Text(
+                text = "Choose App",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    label = { Text("Search apps") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                when {
+                    apps == null -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = primaryColor)
+                        }
+                    }
+                    filteredApps.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No apps found",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(
+                                items = filteredApps,
+                                key = { it.packageName }
+                            ) { app ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onAppSelected(app) }
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .background(primaryColor.copy(alpha = 0.12f), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Info,
+                                            contentDescription = null,
+                                            tint = primaryColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(12.dp))
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = app.label,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = app.packageName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable
 fun SettingsPanelView(
     themeColorHex: String,
+    edgeFlowEnabled: Boolean,
     hapticEnabled: Boolean,
     visualFeedbackEnabled: Boolean,
     handleThickness: Float,
     handleAlpha: Float,
     primaryColor: Color,
     onThemeColorChange: (String) -> Unit,
+    onEdgeFlowToggle: (Boolean) -> Unit,
     onHapticToggle: (Boolean) -> Unit,
     onVisualFeedbackToggle: (Boolean) -> Unit,
     onThicknessChange: (Float) -> Unit,
@@ -1195,9 +1528,8 @@ fun SettingsPanelView(
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
             .padding(16.dp)
-            .verticalScroll(rememberScrollState())
     ) {
         Text(
             "System Styling & Haptics",
@@ -1211,6 +1543,36 @@ fun SettingsPanelView(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 16.dp)
         )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "EdgeFlow Service",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    if (edgeFlowEnabled) {
+                        "Edge handles are active while Android accessibility permission remains enabled."
+                    } else {
+                        "Edge handles are hidden and gestures are paused without removing permission."
+                    },
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = edgeFlowEnabled,
+                onCheckedChange = onEdgeFlowToggle,
+                colors = SwitchDefaults.colors(checkedThumbColor = primaryColor, checkedTrackColor = primaryColor.copy(alpha = 0.5f))
+            )
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
 
         Text(
             "Overlay Theme Accent",

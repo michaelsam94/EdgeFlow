@@ -16,6 +16,10 @@ import kotlinx.coroutines.flow.map
 
 class EdgeFlowRepository(private val context: Context) {
 
+    private companion object {
+        const val KEY_EDGEFLOW_ENABLED = "edgeflow_enabled"
+    }
+
     private val db = AppDatabase.getInstance(context)
     private val zoneDao = db.zoneConfigDao()
     private val pieDao = db.pieMenuItemDao()
@@ -111,7 +115,10 @@ class EdgeFlowRepository(private val context: Context) {
     fun isHapticEnabled(): Boolean = prefs.getBoolean("haptic_enabled", true)
     fun setHapticEnabled(enabled: Boolean) = prefs.edit().putBoolean("haptic_enabled", enabled).apply()
 
-    fun getHandleWidth(): Int = prefs.getInt("handle_width", 24) // in pixels
+    fun getHandleWidth(): Int {
+        val width = prefs.getInt("handle_width", 12)
+        return if (width == 8 || width == 24) 12 else width
+    }
     fun setHandleWidth(width: Int) = prefs.edit().putInt("handle_width", width).apply()
 
     fun getHandleAlpha(): Float = prefs.getFloat("handle_alpha", 0.25f)
@@ -122,6 +129,15 @@ class EdgeFlowRepository(private val context: Context) {
 
     fun isVisualFeedbackEnabled(): Boolean = prefs.getBoolean("visual_feedback", true)
     fun setVisualFeedbackEnabled(enabled: Boolean) = prefs.edit().putBoolean("visual_feedback", enabled).apply()
+
+    private val _isEdgeFlowEnabledFlow = MutableStateFlow(isEdgeFlowEnabled())
+    val isEdgeFlowEnabledFlow = _isEdgeFlowEnabledFlow.asStateFlow()
+
+    fun isEdgeFlowEnabled(): Boolean = prefs.getBoolean(KEY_EDGEFLOW_ENABLED, true)
+    fun setEdgeFlowEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_EDGEFLOW_ENABLED, enabled).apply()
+        _isEdgeFlowEnabledFlow.value = enabled
+    }
 
     // Service Status helpers (triggered when service connect/disconnect)
     private val _isServiceActive = MutableStateFlow(false)

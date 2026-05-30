@@ -4,10 +4,14 @@ import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.*
 import android.media.AudioManager
+import android.os.Build
 import android.os.Vibrator
 import android.os.VibrationEffect
+import android.provider.Settings
+import android.util.DisplayMetrics
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
 import com.michael.edgeflow.EdgeFlowApplication
@@ -20,6 +24,16 @@ import com.michael.edgeflow.model.ScreenEdge
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.flowOn
 import kotlin.math.*
+
+internal fun completePieMenuSelection(
+    selectedItem: PieMenuItem,
+    dismiss: () -> Unit,
+    onSelect: (PieMenuItem) -> Unit
+): Boolean {
+    dismiss()
+    onSelect(selectedItem)
+    return true
+}
 
 class EdgeOverlayService : AccessibilityService() {
 
@@ -48,18 +62,36 @@ class EdgeOverlayService : AccessibilityService() {
             repository.ensureDefaultEdgeConfiguration()
         }
 
-        // Draw handles
-        recreateHandles()
-
         // Reactive stream subscription for configuration updates
         serviceScope.launch {
             repository.observeZones
                 .flowOn(Dispatchers.IO)
                 .collect { zones ->
                     cachedZones = zones
-                    leftHandle?.updateZones(zones.filter { it.edge == ScreenEdge.LEFT })
-                    rightHandle?.updateZones(zones.filter { it.edge == ScreenEdge.RIGHT })
+                    if (repository.isEdgeFlowEnabled()) {
+                        if (leftHandle == null || rightHandle == null) {
+                            recreateHandles()
+                        } else {
+                            leftHandle?.updateZones(zones.filter { it.edge == ScreenEdge.LEFT })
+                            rightHandle?.updateZones(zones.filter { it.edge == ScreenEdge.RIGHT })
+                        }
+                    }
                 }
+        }
+
+        serviceScope.launch {
+            repository.isEdgeFlowEnabledFlow.collect { enabled ->
+                applyServiceEnabledState(enabled)
+            }
+        }
+    }
+
+    private fun applyServiceEnabledState(enabled: Boolean) {
+        if (enabled) {
+            recreateHandles()
+        } else {
+            removeHandles()
+            dismissPieMenu()
         }
     }
 
@@ -79,35 +111,94 @@ class EdgeOverlayService : AccessibilityService() {
         leftHandle = lh
         rightHandle = rh
 
-        val handleWidth = repository.getHandleWidth()
+        val handleWidth = EdgeOverlayBounds.handleTouchWidth(
+            configuredWidthPx = repository.getHandleWidth(),
+            density = resources.displayMetrics.density
+        )
+        val handleHeight = getHandleHeight()
         val leftParams = WindowManager.LayoutParams(
             handleWidth,
-            WindowManager.LayoutParams.MATCH_PARENT,
+            handleHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.START or Gravity.FILL_VERTICAL
+            gravity = Gravity.START or Gravity.TOP
         }
 
         val rightParams = WindowManager.LayoutParams(
             handleWidth,
-            WindowManager.LayoutParams.MATCH_PARENT,
+            handleHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.END or Gravity.FILL_VERTICAL
+            gravity = Gravity.END or Gravity.TOP
         }
 
         runCatching {
             wm.addView(lh, leftParams)
             wm.addView(rh, rightParams)
         }
+    }
+
+    private fun getHandleHeight(): Int {
+        val wm = windowManager ?: return resources.displayMetrics.heightPixels
+        return EdgeOverlayBounds.handleHeight(
+            screenHeightPx = getScreenHeight(wm),
+            bottomNavigationInsetPx = getBottomNavigationInset(wm)
+        )
+    }
+
+    private fun getScreenHeight(wm: WindowManager): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            wm.currentWindowMetrics.bounds.height()
+        } else {
+            @Suppress("DEPRECATION")
+            val display = wm.defaultDisplay
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            display.getRealMetrics(metrics)
+            metrics.heightPixels
+        }
+    }
+
+    private fun getBottomNavigationInset(wm: WindowManager): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            wm.currentWindowMetrics.windowInsets
+                .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())
+                .bottom
+        } else {
+            val resourceId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            if (resourceId > 0 && hasSoftwareNavigationBar(wm)) {
+                resources.getDimensionPixelSize(resourceId)
+            } else {
+                0
+            }
+        }
+    }
+
+    private fun hasBottomVirtualButtons(): Boolean {
+        val wm = windowManager ?: return false
+        return EdgeOverlayBounds.hasBottomVirtualButtons(
+            bottomNavigationInsetPx = getBottomNavigationInset(wm),
+            density = resources.displayMetrics.density
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hasSoftwareNavigationBar(wm: WindowManager): Boolean {
+        val display = wm.defaultDisplay
+        val usableMetrics = DisplayMetrics()
+        val realMetrics = DisplayMetrics()
+        display.getMetrics(usableMetrics)
+        display.getRealMetrics(realMetrics)
+        return realMetrics.heightPixels > usableMetrics.heightPixels ||
+                realMetrics.widthPixels > usableMetrics.widthPixels
     }
 
     private fun removeHandles() {
@@ -119,6 +210,13 @@ class EdgeOverlayService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (repository.isEdgeFlowEnabled()) {
+            recreateHandles()
+        }
+    }
 
     override fun onInterrupt() {
         repository.setServiceActive(false)
@@ -136,6 +234,8 @@ class EdgeOverlayService : AccessibilityService() {
 
     // Handles trigger resolution
     fun handleTriggerAction(edge: ScreenEdge, yFraction: Float, startX: Float, startY: Float, swipeAndHold: Boolean) {
+        if (!repository.isEdgeFlowEnabled()) return
+
         val matchingZone = cachedZones.firstOrNull { zone ->
             zone.edge == edge && yFraction >= zone.startFraction && yFraction <= zone.endFraction
         }
@@ -158,6 +258,8 @@ class EdgeOverlayService : AccessibilityService() {
     }
 
     private fun triggerPieMenu(anchorX: Float, anchorY: Float, edge: ScreenEdge, menuId: String) {
+        if (!repository.isEdgeFlowEnabled()) return
+
         pieMenuJob?.cancel()
         pieMenuJob = serviceScope.launch(Dispatchers.Main) {
             pieMenuLayout?.dismiss()
@@ -216,6 +318,22 @@ class EdgeOverlayService : AccessibilityService() {
             is GestureAction.Recents -> performGlobalAction(GLOBAL_ACTION_RECENTS)
             is GestureAction.Notifications -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
             is GestureAction.QuickSettings -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            is GestureAction.PowerDialog -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+            is GestureAction.LockScreen -> performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            is GestureAction.TakeScreenshot -> performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            is GestureAction.AccessibilityButton -> performGlobalAction(GLOBAL_ACTION_ACCESSIBILITY_BUTTON)
+            is GestureAction.AccessibilityButtonChooser -> performGlobalAction(GLOBAL_ACTION_ACCESSIBILITY_BUTTON_CHOOSER)
+            is GestureAction.AccessibilityShortcut -> performGlobalAction(GLOBAL_ACTION_ACCESSIBILITY_SHORTCUT)
+            is GestureAction.AccessibilityAllApps -> performGlobalAction(GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS)
+            is GestureAction.DismissNotificationShade -> performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+            is GestureAction.Menu -> performGlobalAction(GLOBAL_ACTION_MENU)
+            is GestureAction.DpadUp -> performGlobalAction(GLOBAL_ACTION_DPAD_UP)
+            is GestureAction.DpadDown -> performGlobalAction(GLOBAL_ACTION_DPAD_DOWN)
+            is GestureAction.DpadLeft -> performGlobalAction(GLOBAL_ACTION_DPAD_LEFT)
+            is GestureAction.DpadRight -> performGlobalAction(GLOBAL_ACTION_DPAD_RIGHT)
+            is GestureAction.DpadCenter -> performGlobalAction(GLOBAL_ACTION_DPAD_CENTER)
+            is GestureAction.HeadsetHook -> performGlobalAction(GLOBAL_ACTION_KEYCODE_HEADSETHOOK)
+            is GestureAction.MediaPlayPause -> performGlobalAction(GLOBAL_ACTION_MEDIA_PLAY_PAUSE)
             is GestureAction.SplitScreen -> {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                     performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
@@ -229,6 +347,15 @@ class EdgeOverlayService : AccessibilityService() {
                 val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
             }
+            is GestureAction.VolumeMute -> {
+                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+            }
+            is GestureAction.MediaNext -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            is GestureAction.MediaPrevious -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            is GestureAction.MediaStop -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
+            is GestureAction.OpenSettings -> openSystemActivity(Settings.ACTION_SETTINGS)
+            is GestureAction.OpenAccessibilitySettings -> openSystemActivity(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             is GestureAction.OpenPieMenu -> {
                 // If direct zone mapped open pie menu immediately
                 val metrics = resources.displayMetrics
@@ -247,6 +374,18 @@ class EdgeOverlayService : AccessibilityService() {
         }
     }
 
+    private fun dispatchMediaKey(keyCode: Int) {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val downTime = System.currentTimeMillis()
+        audioManager.dispatchMediaKeyEvent(KeyEvent(downTime, downTime, KeyEvent.ACTION_DOWN, keyCode, 0))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(downTime, downTime, KeyEvent.ACTION_UP, keyCode, 0))
+    }
+
+    private fun openSystemActivity(action: String) {
+        val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(intent) }
+    }
+
     // -------------------------------------------------------------
     // CLASS: EdgeHandleView - Transparent sidebar drag handlers
     // -------------------------------------------------------------
@@ -261,6 +400,7 @@ class EdgeOverlayService : AccessibilityService() {
         private var isGestureActive = false
         private var holdArmed = false
         private var menuOpened = false
+        private var normalSwipeEnabled = false
 
         private val swipeThresholdPx = 40f
         private val gestureRecognizer = EdgeGestureRecognizer(swipeThresholdPx)
@@ -286,7 +426,19 @@ class EdgeOverlayService : AccessibilityService() {
 
         fun updateZones(zones: List<EdgeZone>) {
             activeZones = zones
+            updateSystemGestureExclusion()
             invalidate()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            updateSystemGestureExclusion()
+        }
+
+        private fun updateSystemGestureExclusion() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                systemGestureExclusionRects = EdgeOverlayBounds.systemGestureExclusionRects(width, height)
+            }
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -322,6 +474,7 @@ class EdgeOverlayService : AccessibilityService() {
                     isGestureActive = true
                     holdArmed = false
                     menuOpened = false
+                    normalSwipeEnabled = hasBottomVirtualButtons()
                     postDelayed(holdRunnable, holdTimeoutMs)
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -339,7 +492,7 @@ class EdgeOverlayService : AccessibilityService() {
                         removeCallbacks(holdRunnable)
                     }
 
-                    if (gestureRecognizer.shouldOpenMenu(edge, holdArmed, dx)) {
+                    if (gestureRecognizer.shouldOpenMenu(edge, holdArmed, dx, normalSwipeEnabled)) {
                         val yFrac = downLocalY / height.toFloat().coerceAtLeast(1f)
                         handleTriggerAction(edge, yFrac, downX, downRawY, swipeAndHold = true)
                         menuOpened = true
@@ -359,6 +512,7 @@ class EdgeOverlayService : AccessibilityService() {
                     isGestureActive = false
                     holdArmed = false
                     menuOpened = false
+                    normalSwipeEnabled = false
                 }
             }
             return true
@@ -405,9 +559,11 @@ class EdgeOverlayService : AccessibilityService() {
 
         fun select(rawX: Float, rawY: Float): Boolean {
             val selectedItem = overlayView?.findItem(rawX, rawY) ?: return false
-            onSelect(selectedItem)
-            dismiss()
-            return true
+            return completePieMenuSelection(
+                selectedItem = selectedItem,
+                dismiss = ::dismiss,
+                onSelect = onSelect
+            )
         }
 
         fun dismiss() {
@@ -507,7 +663,7 @@ class EdgeOverlayService : AccessibilityService() {
                     // Draw text label centered below or inside option bubble
                     textPaint.color = if (isHighlighted) Color.WHITE else Color.argb(240, 255, 255, 255)
                     textPaint.textSize = if (isHighlighted) 38f else 32f
-                    canvas.drawText(item.label, itemX, itemY + 12f, textPaint)
+                    canvas.drawText(item.action.shortLabel, itemX, itemY + 12f, textPaint)
                 }
             }
 

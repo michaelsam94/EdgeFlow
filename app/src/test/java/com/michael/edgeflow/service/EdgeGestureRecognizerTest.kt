@@ -7,11 +7,19 @@ import org.junit.Test
 
 class EdgeGestureRecognizerTest {
     @Test
-    fun `plain inward swipe is ignored when hold is not armed`() {
+    fun `plain inward swipe opens menu when hold is not armed`() {
         val recognizer = EdgeGestureRecognizer(thresholdPx = 40f)
 
-        assertFalse(recognizer.shouldOpenMenu(ScreenEdge.LEFT, holdArmed = false, deltaX = 90f))
-        assertFalse(recognizer.shouldOpenMenu(ScreenEdge.RIGHT, holdArmed = false, deltaX = -90f))
+        assertTrue(recognizer.shouldOpenMenu(ScreenEdge.LEFT, holdArmed = false, deltaX = 90f))
+        assertTrue(recognizer.shouldOpenMenu(ScreenEdge.RIGHT, holdArmed = false, deltaX = -90f))
+    }
+
+    @Test
+    fun `plain inward swipe opens menu when normal swipe is enabled`() {
+        val recognizer = EdgeGestureRecognizer(thresholdPx = 40f)
+
+        assertTrue(recognizer.shouldOpenMenu(ScreenEdge.LEFT, holdArmed = false, deltaX = 90f, normalSwipeEnabled = true))
+        assertTrue(recognizer.shouldOpenMenu(ScreenEdge.RIGHT, holdArmed = false, deltaX = -90f, normalSwipeEnabled = true))
     }
 
     @Test

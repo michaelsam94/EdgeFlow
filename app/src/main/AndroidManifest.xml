@@ -5,6 +5,13 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".EdgeFlowApplication"
         android:allowBackup="true"
@@ -29,7 +36,7 @@
         </activity>
 
         <service
-            android:name="com.example.service.EdgeOverlayService"
+            android:name="com.michael.edgeflow.service.EdgeOverlayService"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
             android:label="@string/accessibility_service_label"
